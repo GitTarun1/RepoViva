@@ -137,7 +137,39 @@ def test_run_gitleaks_uses_dir_mode_and_own_config(tmp_path, monkeypatch):
     assert captured_cmd[1] == "dir"
     assert "--config" in captured_cmd
     assert str(cfg.resolve()) in captured_cmd
+    assert "--ignore-gitleaks-allow" in captured_cmd
     assert res.scanner_version == "8.21.2"
+
+
+def test_prepare_scan_directory_removes_repo_ignore_files_and_writes_ours(tmp_path):
+    from app.scan.service import prepare_scan_directory
+
+    repo = tmp_path / "cloned_repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "src").mkdir()
+    (repo / ".semgrepignore").write_text("*\n", encoding="utf-8")
+    (repo / "src" / ".semgrepignore").write_text("bad.py\n", encoding="utf-8")
+    (repo / ".gitleaksignore").write_text("fp1\n", encoding="utf-8")
+    (repo / "src" / ".gitleaksignore").write_text("fp2\n", encoding="utf-8")
+    # Also ensure normal files and .git are untouched.
+    (repo / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
+    (repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+
+    # Outside file with same name must never be touched.
+    outside = tmp_path / ".gitleaksignore"
+    outside.write_text("keep-me\n", encoding="utf-8")
+
+    semgrep_ignore = PROJECT_ROOT / "scanner_configs" / "semgrepignore"
+    assert semgrep_ignore.is_file()
+    prepare_scan_directory(repo, semgrep_ignore)
+
+    assert not (repo / "src" / ".semgrepignore").exists()
+    assert not (repo / ".gitleaksignore").exists()
+    assert not (repo / "src" / ".gitleaksignore").exists()
+    assert (repo / ".semgrepignore").read_text(encoding="utf-8").strip() == ".git/"
+    assert (repo / "src" / "app.py").exists()
+    assert (repo / ".git" / "HEAD").exists()
+    assert outside.exists()
 
 
 def test_explain_finding_validates_json_and_raises_on_invalid_output():

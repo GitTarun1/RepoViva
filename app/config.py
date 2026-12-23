@@ -69,6 +69,10 @@ class Settings(BaseSettings):
         default="scanner_configs/semgrep_rules.yml",
         alias="SEMGREP_CONFIG_PATH",
     )
+    semgrep_ignore_path: str = Field(
+        default="scanner_configs/semgrepignore",
+        alias="SEMGREP_IGNORE_PATH",
+    )
     gitleaks_config_path: str = Field(
         default="scanner_configs/gitleaks.toml",
         alias="GITLEAKS_CONFIG_PATH",

@@ -105,6 +105,7 @@ def run_gitleaks(
             str(report_path),
             "--exit-code",
             "0",
+            "--ignore-gitleaks-allow",
             "--no-banner",
             "--no-color",
         ]

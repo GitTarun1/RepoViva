@@ -2,7 +2,9 @@
 
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
+import os
 from pathlib import Path
+import shutil
 from typing import Callable
 from uuid import UUID, uuid4
 
@@ -34,6 +36,27 @@ class StoredScanSummary:
     error_message: str | None = None
 
 
+_REPO_IGNORE_FILENAMES = {".semgrepignore", ".gitleaksignore"}
+
+
+def prepare_scan_directory(repo_dir: Path, semgrep_ignore_source: Path) -> None:
+    """Strip repo-supplied ignore files inside the temp clone and install RepoViva's .semgrepignore."""
+    for current_dir, dirnames, filenames in os.walk(repo_dir, topdown=True, followlinks=False):
+        if ".git" in dirnames:
+            dirnames.remove(".git")
+        current_path = Path(current_dir)
+        for filename in filenames:
+            if filename in _REPO_IGNORE_FILENAMES:
+                target = current_path / filename
+                try:
+                    target.unlink()
+                except OSError:
+                    pass
+
+    if semgrep_ignore_source.is_file():
+        shutil.copyfile(semgrep_ignore_source, repo_dir / ".semgrepignore")
+
+
 def scan_repository(
     repo_id: UUID,
     repo_url: str,
@@ -46,6 +69,7 @@ def scan_repository(
     """Re-clone safely, run Semgrep & Gitleaks with RepoViva configs only, and store facts."""
     results: list[tuple[str, ScanExecutionResult]] = []
     with cloner(repo_url, settings) as cloned:
+        prepare_scan_directory(cloned.path, Path(settings.semgrep_ignore_path))
         commit_sha = cloned.commit_sha
         semgrep_res = semgrep_runner(
             repo_dir=cloned.path,
