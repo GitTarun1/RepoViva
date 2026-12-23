@@ -29,6 +29,15 @@ def test_scanner_configs_exist_and_parse():
     assert len(parsed_toml["rules"]) >= 6
 
 
+def test_semgrep_rules_do_not_mix_top_level_pattern_and_pattern_not():
+    semgrep_cfg = PROJECT_ROOT / "scanner_configs" / "semgrep_rules.yml"
+    parsed_yaml = yaml.safe_load(semgrep_cfg.read_text(encoding="utf-8"))
+    for rule in parsed_yaml["rules"]:
+        assert not ("pattern" in rule and "pattern-not" in rule), (
+            f"Rule {rule['id']} mixes top-level 'pattern' and 'pattern-not'; wrap them in 'patterns:'."
+        )
+
+
 def test_parse_semgrep_json_masks_secrets_and_normalizes_paths(tmp_path):
     target_file = tmp_path / "src" / "app.py"
     fake_token = "gsk_" + "AbCdEfGhIjKlMnOpQrStUvWx"

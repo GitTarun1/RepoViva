@@ -40,8 +40,9 @@ rules:
     languages: [python]
     severity: WARNING
     message: yaml.load() without SafeLoader can execute arbitrary Python objects.
-    pattern: yaml.load(...)
-    pattern-not: yaml.load(..., Loader=yaml.SafeLoader, ...)
+    patterns:
+      - pattern: yaml.load(...)
+      - pattern-not: yaml.load(..., Loader=yaml.SafeLoader, ...)
 
   - id: repoviva-py-weak-hash
     languages: [python]
