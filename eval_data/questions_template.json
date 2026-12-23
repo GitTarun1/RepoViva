@@ -1,0 +1,22 @@
+{
+  "dataset_version": "custom-repo-v1",
+  "description": "Template for authoring 40 questions (e.g. 32 answerable + 8 unanswerable) for your target GitHub repository.",
+  "questions": [
+    {
+      "id": "q01",
+      "category": "example",
+      "question": "Replace with a real question about your indexed repository.",
+      "expected_sources": [
+        {"file_path": "path/to/file.py", "start_line": 1, "end_line": 30}
+      ],
+      "is_unanswerable": false
+    },
+    {
+      "id": "q33",
+      "category": "unanswerable",
+      "question": "Replace with a realistic question whose answer is NOT in the repository.",
+      "expected_sources": [],
+      "is_unanswerable": true
+    }
+  ]
+}

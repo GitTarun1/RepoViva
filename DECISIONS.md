@@ -41,3 +41,36 @@ This file records verified library/model decisions, official sources checked, an
 
 ### 6. Dependency Pinning
 - Exact installed versions tested on Python 3.13.5 are pinned in `requirements.txt` (updated after verifying installation).
+
+## Phase 2 — Evaluate
+
+### 7. PostgreSQL Full-Text Search & RRF Hybrid Fusion
+- **Choice:** Generated `search_tsv` column using `to_tsvector('simple', regexp_replace(..., '[^a-zA-Z0-9]+', ' ', 'g'))` + GIN index (`migrations/002_fts_and_eval.sql`), queried via `to_tsquery('simple', 'term1 | term2 | ...')` and ranked with `ts_rank_cd`.
+- **Why `'simple'` instead of `'english'`?** Code identifiers (`compute_tax`, `OrderService`, `hmac`) get mangled by English stemming; replacing non-alphanumeric punctuation with spaces and using `'simple'` preserves exact identifier tokens.
+- **Hybrid Fusion:** Reciprocal Rank Fusion (`sum(1 / (k + rank))`, default `k=60`) combines vector and keyword ranks without fragile score normalization between cosine similarity (`[-1, 1]`) and `ts_rank_cd` (unbounded positive float).
+- **No fabricated metrics:** When `run_generation=False` (or when no `LLMClient` is run), `citation_accuracy`, `faithfulness_score`, and `abstention_accuracy` are stored as `NULL` rather than fake numbers.
+
+## Phase 3 — Scan
+
+### 8. Semgrep & Gitleaks (Own Configs Only)
+- **Semgrep flags:** `semgrep scan --config scanner_configs/semgrep_rules.yml --json --metrics=off --disable-nosem --no-git-ignore --quiet <repo_dir>`. Ignores target repo `.semgrep.yml` and inline `# nosem` suppressions.
+- **Gitleaks flags:** `gitleaks dir <repo_dir> --config scanner_configs/gitleaks.toml --report-format json --report-path <temp_outside_repo> --exit-code 0 --no-banner --no-color` (modern Gitleaks split `dir` from `git`, so no `--no-git` flag is needed).
+- **Secret redaction:** Reported `Secret` values from Gitleaks are replaced with `[REDACTED]` and then run through `mask_secrets()` before DB storage or LLM explanation calls.
+- **Docs checked:** `https://semgrep.dev/docs/cli-reference`, `https://github.com/gitleaks/gitleaks` (v8.19+ `gitleaks dir`).
+- **Windows availability note:** Semgrep now documents native Windows (`pipx install semgrep`) as well as WSL/Docker (`semgrep/semgrep`); neither `semgrep` nor `gitleaks` binaries are pre-installed on this dev machine, so runners cleanly report `status="unavailable"` when missing from `PATH`.
+
+## Phase 4 — Quiz
+
+### 9. Strict Citation Verification for MCQs
+- **Choice:** Every generated question is validated independently with Pydantic (`app/quiz/validator.py`) against exact `A/B/C/D` distinct options, a `cited_chunk_id` that appeared in the retrieved chunks, AND a verbatim `evidence_quote` (normalized whitespace/case) inside that chunk's content.
+- **Why?** An LLM can write plausible-sounding MCQs about code that doesn't exist. Storing rejected questions alongside explicit `rejection_reason` values makes quality auditable instead of silently hiding failures.
+
+## Phase 5 — Router
+
+### 10. Rule-Based vs `scikit-learn` TF-IDF + LogisticRegression
+- **Packages:** `scikit-learn==1.10.0` (using `alpha=0.5`, replacing deprecated `C=2.0` in scikit-learn 1.10+).
+- **Datasets:** 64 training examples (`eval_data/router_train.json`) and 32 completely disjoint held-out test examples (`eval_data/router_test.json`, zero overlap verified in code).
+- **Measured held-out test results (`eval_data/router_eval_report.json`):**
+  - `RuleBasedRouter`: accuracy **`0.8125`**, macro-F1 **`0.8150`** (**WINNER — kept in `app/router/service.py`**)
+  - `MLRouter` (TF-IDF + LogisticRegression): accuracy **`0.6875`**, macro-F1 **`0.6647`**
+- **Why did the rule-based router win?** With only 16 training examples per class, the open-ended `unsupported` class had recall `0.25` (2/8) in TF-IDF because unseen out-of-domain prompts shared generic words with `ask`/`scan`/`quiz`. Keeping the simpler, more accurate rule router is honest engineering; ML would only overtake rules with significantly more diverse training data or dense embeddings.

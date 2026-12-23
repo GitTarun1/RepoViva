@@ -1,0 +1,198 @@
+"""Live PostgreSQL + pgvector + FTS integration tests for Phase 2 and Phase 3."""
+
+from contextlib import contextmanager
+import os
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+import pytest
+
+from app.api.main import create_app
+from app.config import Settings
+from app.db import create_pool, run_migrations
+from app.evaluation.dataset import load_eval_dataset
+from app.evaluation.runner import run_evaluation
+from app.indexing.pipeline import index_repository
+from app.ingestion.cloner import ClonedRepo
+from app.llm.base import LLMResponse
+from app.retrieval.keyword import search_keyword_chunks
+from app.retrieval.service import retrieve_chunks
+from app.scan.models import RawFinding, ScanExecutionResult
+from app.scan.service import scan_repository
+from app.security import validate_github_url
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+
+
+class _Dim384KeywordHashEmbedder:
+    """Deterministic local test embedder (NOT for real semantic quality claims)."""
+
+    model_name = "test-hash-384"
+    dim = 384
+
+    def _embed(self, text: str) -> list[float]:
+        vec = [0.0] * 384
+        for token in text.lower().replace("_", " ").split():
+            vec[hash(token) % 384] += 1.0
+        norm = sum(v * v for v in vec) ** 0.5
+        if norm > 0:
+            vec = [v / norm for v in vec]
+        return vec
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return [self._embed(t) for t in texts]
+
+    def embed_query(self, text: str) -> list[float]:
+        return self._embed(text)
+
+
+@pytest.mark.skipif(
+    os.getenv("RUN_DB_TESTS") != "1",
+    reason="Set RUN_DB_TESTS=1 with PostgreSQL+pgvector running to execute live DB tests.",
+)
+def test_live_phase2_fts_hybrid_eval_and_phase3_scan_separation():
+    settings = Settings(EMBEDDING_DIM=384, MIN_SIMILARITY_SCORE=0.05)
+    run_migrations(settings.database_url)
+    pool = create_pool(settings.database_url)
+    embedder = _Dim384KeywordHashEmbedder()
+
+    sample_repo_dir = PROJECT_ROOT / "eval_data" / "sample_repo"
+    dataset = load_eval_dataset(PROJECT_ROOT / "eval_data" / "sample_40_questions.json")
+
+    @contextmanager
+    def fake_cloner(raw_url: str, _cfg: Settings):
+        yield ClonedRepo(
+            path=sample_repo_dir,
+            commit_sha="d" * 40,
+            parsed_url=validate_github_url(raw_url),
+        )
+
+    repo_id = None
+    try:
+        summary = index_repository(
+            raw_url="https://github.com/repoviva-test/eval-sample",
+            settings=settings,
+            pool=pool,
+            embedder=embedder,
+            cloner=fake_cloner,
+        )
+        repo_id = summary.repo_id
+        assert summary.status == "ready"
+        assert summary.file_count == 5
+
+        # 1. Verify PostgreSQL FTS keyword search finds exact code identifier.
+        with pool.connection() as conn:
+            kw_hits = search_keyword_chunks(conn, repo_id, "hmac compare_digest", top_k=5)
+            assert len(kw_hits) >= 1
+            assert kw_hits[0].file_path == "auth.py"
+
+            hy_hits = retrieve_chunks(
+                conn, repo_id, "OrderService MAX_ITEMS_PER_ORDER", embedder, settings, mode="hybrid", top_k=5
+            )
+            assert len(hy_hits) >= 1
+            assert any(h.file_path == "OrderService.java" for h in hy_hits)
+
+        # 2. Verify all 3 modes execute cleanly on the 40-question dataset (retrieval-only).
+        for mode in ("vector", "keyword", "hybrid"):
+            run = run_evaluation(
+                repo_id=repo_id,
+                dataset=dataset,
+                mode=mode,
+                pool=pool,
+                embedder=embedder,
+                settings=settings,
+                run_generation=False,
+            )
+            assert run.total_questions == 40
+            assert run.answerable_count == 32
+            assert run.unanswerable_count == 8
+            assert run.recall_at_5 is not None
+            assert run.mrr is not None
+            # Honest NULLs when generation did not run.
+            assert run.faithfulness_score is None
+            assert run.citation_accuracy is None
+
+        # 3. Verify Phase 3 scan storage keeps facts separate from on-demand LLM explanation.
+        def fake_semgrep(**_kwargs):
+            return ScanExecutionResult(
+                scanner="semgrep",
+                scanner_version="1.0.0-test",
+                config_version="repoviva-semgrep-v1",
+                status="completed",
+                findings=[
+                    RawFinding(
+                        scanner="semgrep",
+                        rule_id="repoviva-py-eval-exec",
+                        severity="ERROR",
+                        file_path="auth.py",
+                        start_line=1,
+                        end_line=1,
+                        raw_message="Deterministic scanner fact.",
+                        snippet_masked="eval(x)",
+                    )
+                ],
+                duration_ms=42,
+            )
+
+        def fake_gitleaks(**_kwargs):
+            return ScanExecutionResult(
+                scanner="gitleaks",
+                scanner_version="8.0.0-test",
+                config_version="repoviva-gitleaks-v1",
+                status="completed",
+                findings=[],
+                duration_ms=15,
+            )
+
+        scans = scan_repository(
+            repo_id=repo_id,
+            repo_url="https://github.com/repoviva-test/eval-sample",
+            settings=settings,
+            pool=pool,
+            cloner=fake_cloner,
+            semgrep_runner=fake_semgrep,
+            gitleaks_runner=fake_gitleaks,
+        )
+        assert len(scans) == 2
+
+        class _ExplainLLM:
+            def generate(self, system_prompt: str, user_prompt: str, json_mode: bool = False) -> LLMResponse:
+                return LLMResponse(
+                    text='{"explanation": "AI explanation here.", "recommendation": "Replace eval."}',
+                    model="fake-groq",
+                )
+
+        app = create_app(
+            settings=settings,
+            pool=pool,
+            embedder=embedder,
+            llm_client=_ExplainLLM(),
+            run_db_migrations=False,
+        )
+        with TestClient(app) as client:
+            eval_list = client.get(f"/repos/{repo_id}/eval")
+            assert eval_list.status_code == 200
+            assert len(eval_list.json()) == 3
+
+            scans_resp = client.get(f"/repos/{repo_id}/scans")
+            assert scans_resp.status_code == 200
+            findings = scans_resp.json()["findings"]
+            assert len(findings) == 1
+            assert findings[0]["facts"]["raw_message"] == "Deterministic scanner fact."
+            assert findings[0]["llm_analysis"] is None
+
+            finding_id = findings[0]["id"]
+            explain_resp = client.post(f"/findings/{finding_id}/explain")
+            assert explain_resp.status_code == 200
+            explained = explain_resp.json()
+            # Scanner facts remain unchanged while llm_analysis is populated separately.
+            assert explained["facts"]["raw_message"] == "Deterministic scanner fact."
+            assert explained["llm_analysis"]["explanation"] == "AI explanation here."
+            assert explained["llm_analysis"]["recommendation"] == "Replace eval."
+    finally:
+        if repo_id is not None:
+            with pool.connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute("DELETE FROM repositories WHERE id = %s;", (repo_id,))
+                conn.commit()
+        pool.close()

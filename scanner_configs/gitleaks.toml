@@ -1,0 +1,51 @@
+# RepoViva-owned Gitleaks ruleset (config_version: repoviva-gitleaks-v1)
+# Always passed explicitly via --config; target repository .gitleaks.toml is ignored.
+title = "RepoViva Gitleaks Config"
+
+[[rules]]
+id = "github-token"
+description = "GitHub personal access or app token"
+regex = '''\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b'''
+tags = ["secret", "github"]
+
+[[rules]]
+id = "groq-api-key"
+description = "Groq API key"
+regex = '''\bgsk_[A-Za-z0-9]{20,}\b'''
+tags = ["secret", "groq"]
+
+[[rules]]
+id = "openai-or-anthropic-key"
+description = "OpenAI or Anthropic API key"
+regex = '''\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}\b'''
+tags = ["secret", "llm"]
+
+[[rules]]
+id = "aws-access-key-id"
+description = "AWS access key ID"
+regex = '''\b(?:AKIA|ASIA)[0-9A-Z]{16}\b'''
+tags = ["secret", "aws"]
+
+[[rules]]
+id = "google-api-key"
+description = "Google API key"
+regex = '''\bAIza[0-9A-Za-z_-]{35}\b'''
+tags = ["secret", "google"]
+
+[[rules]]
+id = "slack-token"
+description = "Slack token"
+regex = '''\bxox[baprs]-[A-Za-z0-9-]{10,}\b'''
+tags = ["secret", "slack"]
+
+[[rules]]
+id = "private-key-header"
+description = "PEM private key header"
+regex = '''-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----'''
+tags = ["secret", "key"]
+
+[[rules]]
+id = "hardcoded-secret-assignment"
+description = "Hardcoded credential literal in assignment"
+regex = '''(?i)\b[A-Za-z0-9_]*(?:jwt_secret|api_key|secret_key|client_secret|db_password|password)\s*(?::\s*[A-Za-z_][A-Za-z0-9_.]*)?\s*=\s*['"][^'"\n]{8,}['"]'''
+tags = ["secret", "generic"]

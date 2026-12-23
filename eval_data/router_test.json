@@ -1,0 +1,37 @@
+[
+  {"text": "Wait, how does this repo decide whether a user's session is still valid?", "intent": "ask"},
+  {"text": "Can you describe what happens if someone passes zero people to split_bill?", "intent": "ask"},
+  {"text": "I'm new here — point me to where order IDs get formatted", "intent": "ask"},
+  {"text": "Help me understand why InventoryManager returns false on reserve", "intent": "ask"},
+  {"text": "What constant caps the maximum discount allowed?", "intent": "ask"},
+  {"text": "Is sha256 used anywhere for digesting passwords?", "intent": "ask"},
+  {"text": "Outline the responsibilities of RateLimiter.remaining", "intent": "ask"},
+  {"text": "Could a negative tax rate be accepted by compute_tax?", "intent": "ask"},
+
+  {"text": "Any chance somebody accidentally left a private key or AWS key committed?", "intent": "scan"},
+  {"text": "Flag dangerous subprocess patterns or unparameterized database queries", "intent": "scan"},
+  {"text": "I'm worried this codebase might have injection holes or bad crypto — check it", "intent": "scan"},
+  {"text": "Does anything in the repo fail static security rules?", "intent": "scan"},
+  {"text": "Spot credentials that shouldn't be in source control", "intent": "scan"},
+  {"text": "Review the project for exploitable coding mistakes using scanners", "intent": "scan"},
+  {"text": "Verify there are no unsafe Runtime.exec or ObjectInputStream calls", "intent": "scan"},
+  {"text": "Kick off a leak check across all files", "intent": "scan"},
+
+  {"text": "Pop quiz time — see if I actually remember how billing calculates tax", "intent": "quiz"},
+  {"text": "Put together a few A/B/C/D questions so I can revise for my viva", "intent": "quiz"},
+  {"text": "Let's see if I can pass 5 questions about the Java order logic", "intent": "quiz"},
+  {"text": "Give me an interactive check-in with four choices per prompt", "intent": "quiz"},
+  {"text": "Draft a handful of exam-style items covering the rate limiter", "intent": "quiz"},
+  {"text": "How well do I know auth.py? Ask me some scored questions", "intent": "quiz"},
+  {"text": "Turn this codebase into flashcards with four options each", "intent": "quiz"},
+  {"text": "Prep me for tomorrow's viva with graded repo questions", "intent": "quiz"},
+
+  {"text": "Can you draft a birthday wish for my best friend?", "intent": "unsupported"},
+  {"text": "Summarize the latest news about electric vehicles", "intent": "unsupported"},
+  {"text": "Pick a workout routine for building shoulder strength", "intent": "unsupported"},
+  {"text": "Convert 500 US dollars to Indian rupees right now", "intent": "unsupported"},
+  {"text": "Write a haiku about drinking coffee on Monday morning", "intent": "unsupported"},
+  {"text": "Help me debug my home Wi-Fi router firmware", "intent": "unsupported"},
+  {"text": "Set an alarm for 6:30 AM tomorrow", "intent": "unsupported"},
+  {"text": "What's the best budget laptop for college students?", "intent": "unsupported"}
+]

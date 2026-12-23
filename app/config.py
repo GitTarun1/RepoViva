@@ -53,6 +53,26 @@ class Settings(BaseSettings):
         le=1.0,
         alias="MIN_SIMILARITY_SCORE",
     )
+    rrf_k: int = Field(default=60, ge=1, le=500, alias="RRF_K")
+    hybrid_candidate_multiplier: int = Field(
+        default=3,
+        ge=1,
+        le=10,
+        alias="HYBRID_CANDIDATE_MULTIPLIER",
+    )
+
+    # Phase 3 scanning
+    scan_timeout_seconds: int = Field(default=120, gt=0, alias="SCAN_TIMEOUT_SECONDS")
+    semgrep_bin: str = Field(default="semgrep", alias="SEMGREP_BIN")
+    gitleaks_bin: str = Field(default="gitleaks", alias="GITLEAKS_BIN")
+    semgrep_config_path: str = Field(
+        default="scanner_configs/semgrep_rules.yml",
+        alias="SEMGREP_CONFIG_PATH",
+    )
+    gitleaks_config_path: str = Field(
+        default="scanner_configs/gitleaks.toml",
+        alias="GITLEAKS_CONFIG_PATH",
+    )
 
     # UI -> API
     api_base_url: str = Field(default="http://127.0.0.1:8000", alias="API_BASE_URL")

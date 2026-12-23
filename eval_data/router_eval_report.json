@@ -1,0 +1,215 @@
+{
+  "train_size": 64,
+  "test_size": 32,
+  "winner": "rule",
+  "rule": {
+    "method": "rule",
+    "accuracy": 0.8125,
+    "macro_f1": 0.815,
+    "labels": [
+      "ask",
+      "scan",
+      "quiz",
+      "unsupported"
+    ],
+    "confusion_matrix": [
+      [
+        6,
+        1,
+        0,
+        1
+      ],
+      [
+        0,
+        7,
+        0,
+        1
+      ],
+      [
+        1,
+        0,
+        6,
+        1
+      ],
+      [
+        1,
+        0,
+        0,
+        7
+      ]
+    ],
+    "per_intent": {
+      "ask": {
+        "precision": 0.75,
+        "recall": 0.75,
+        "f1": 0.75,
+        "support": 8
+      },
+      "scan": {
+        "precision": 0.875,
+        "recall": 0.875,
+        "f1": 0.875,
+        "support": 8
+      },
+      "quiz": {
+        "precision": 1.0,
+        "recall": 0.75,
+        "f1": 0.8571,
+        "support": 8
+      },
+      "unsupported": {
+        "precision": 0.7,
+        "recall": 0.875,
+        "f1": 0.7778,
+        "support": 8
+      }
+    },
+    "misclassified": [
+      {
+        "text": "Is sha256 used anywhere for digesting passwords?",
+        "expected": "ask",
+        "predicted": "scan"
+      },
+      {
+        "text": "Could a negative tax rate be accepted by compute_tax?",
+        "expected": "ask",
+        "predicted": "unsupported"
+      },
+      {
+        "text": "Review the project for exploitable coding mistakes using scanners",
+        "expected": "scan",
+        "predicted": "unsupported"
+      },
+      {
+        "text": "Let's see if I can pass 5 questions about the Java order logic",
+        "expected": "quiz",
+        "predicted": "unsupported"
+      },
+      {
+        "text": "How well do I know auth.py? Ask me some scored questions",
+        "expected": "quiz",
+        "predicted": "ask"
+      },
+      {
+        "text": "Summarize the latest news about electric vehicles",
+        "expected": "unsupported",
+        "predicted": "ask"
+      }
+    ]
+  },
+  "ml": {
+    "method": "ml",
+    "accuracy": 0.6875,
+    "macro_f1": 0.6647,
+    "labels": [
+      "ask",
+      "scan",
+      "quiz",
+      "unsupported"
+    ],
+    "confusion_matrix": [
+      [
+        6,
+        0,
+        1,
+        1
+      ],
+      [
+        0,
+        7,
+        0,
+        1
+      ],
+      [
+        0,
+        0,
+        7,
+        1
+      ],
+      [
+        2,
+        3,
+        1,
+        2
+      ]
+    ],
+    "per_intent": {
+      "ask": {
+        "precision": 0.75,
+        "recall": 0.75,
+        "f1": 0.75,
+        "support": 8
+      },
+      "scan": {
+        "precision": 0.7,
+        "recall": 0.875,
+        "f1": 0.7778,
+        "support": 8
+      },
+      "quiz": {
+        "precision": 0.7778,
+        "recall": 0.875,
+        "f1": 0.8235,
+        "support": 8
+      },
+      "unsupported": {
+        "precision": 0.4,
+        "recall": 0.25,
+        "f1": 0.3077,
+        "support": 8
+      }
+    },
+    "misclassified": [
+      {
+        "text": "Help me understand why InventoryManager returns false on reserve",
+        "expected": "ask",
+        "predicted": "quiz"
+      },
+      {
+        "text": "Is sha256 used anywhere for digesting passwords?",
+        "expected": "ask",
+        "predicted": "unsupported"
+      },
+      {
+        "text": "Kick off a leak check across all files",
+        "expected": "scan",
+        "predicted": "unsupported"
+      },
+      {
+        "text": "Turn this codebase into flashcards with four options each",
+        "expected": "quiz",
+        "predicted": "unsupported"
+      },
+      {
+        "text": "Can you draft a birthday wish for my best friend?",
+        "expected": "unsupported",
+        "predicted": "scan"
+      },
+      {
+        "text": "Summarize the latest news about electric vehicles",
+        "expected": "unsupported",
+        "predicted": "ask"
+      },
+      {
+        "text": "Pick a workout routine for building shoulder strength",
+        "expected": "unsupported",
+        "predicted": "scan"
+      },
+      {
+        "text": "Convert 500 US dollars to Indian rupees right now",
+        "expected": "unsupported",
+        "predicted": "scan"
+      },
+      {
+        "text": "Help me debug my home Wi-Fi router firmware",
+        "expected": "unsupported",
+        "predicted": "quiz"
+      },
+      {
+        "text": "What's the best budget laptop for college students?",
+        "expected": "unsupported",
+        "predicted": "ask"
+      }
+    ]
+  }
+}
