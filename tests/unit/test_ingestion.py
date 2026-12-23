@@ -145,3 +145,97 @@ def test_clone_repository_aborts_during_clone_when_repo_exceeds_max_bytes(monkey
     assert killed["flag"] is True
     assert len(created_dirs) == 1
     assert not created_dirs[0].exists()
+
+
+def _git(cwd: Path, *args: str) -> str:
+    res = subprocess.run(
+        ["git", *args],
+        cwd=str(cwd),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, f"git {' '.join(args)} failed: {res.stderr or res.stdout}"
+    return res.stdout.strip()
+
+
+def test_checkout_exact_commit_checks_out_older_sha_and_fails_on_missing(tmp_path):
+    from app.ingestion.cloner import checkout_exact_commit
+
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    _git(origin, "init", "-b", "main")
+    _git(origin, "config", "user.email", "test@example.com")
+    _git(origin, "config", "user.name", "Test")
+
+    (origin / "app.py").write_text("VERSION = 1\n", encoding="utf-8")
+    _git(origin, "add", "app.py")
+    _git(origin, "commit", "-m", "v1")
+    v1_sha = _git(origin, "rev-parse", "HEAD")
+
+    (origin / "app.py").write_text("VERSION = 2\n", encoding="utf-8")
+    _git(origin, "add", "app.py")
+    _git(origin, "commit", "-m", "v2")
+    v2_sha = _git(origin, "rev-parse", "HEAD")
+    assert v1_sha != v2_sha
+
+    # Allow fetch of arbitrary commit SHAs from local test origin (required by Git for non-tip fetches).
+    _git(origin, "config", "uploadpack.allowReachableSHA1InWant", "true")
+    _git(origin, "config", "uploadpack.allowAnySHA1InWant", "true")
+
+    clone_dir = tmp_path / "clone"
+    _git(tmp_path, "clone", "--depth", "1", f"file:///{origin.as_posix()}", str(clone_dir))
+    assert _git(clone_dir, "rev-parse", "HEAD") == v2_sha
+
+    settings = Settings(MAX_REPO_BYTES=10_000_000, CLONE_TIMEOUT_SECONDS=15)
+    # Test git helper step directly without weakening production clone_repository URL/protocol rules.
+    checkout_exact_commit(
+        repo_path=clone_dir,
+        target_commit_sha=v1_sha,
+        watch_root=clone_dir,
+        settings=settings,
+        protocol_file_allow="always",
+    )
+    assert _git(clone_dir, "rev-parse", "HEAD") == v1_sha
+    assert (clone_dir / "app.py").read_text(encoding="utf-8").strip() == "VERSION = 1"
+
+    # Missing commit SHA must fail clearly with CloneError.
+    with pytest.raises(CloneError, match="Failed to fetch indexed commit"):
+        checkout_exact_commit(
+            repo_path=clone_dir,
+            target_commit_sha="0" * 40,
+            watch_root=clone_dir,
+            settings=settings,
+            protocol_file_allow="always",
+        )
+
+
+def test_checkout_exact_commit_enforces_repo_size_limit(tmp_path):
+    from app.ingestion.cloner import checkout_exact_commit
+
+    origin = tmp_path / "origin_big"
+    origin.mkdir()
+    _git(origin, "init", "-b", "main")
+    _git(origin, "config", "user.email", "test@example.com")
+    _git(origin, "config", "user.name", "Test")
+    (origin / "a.txt").write_text("x" * 2000, encoding="utf-8")
+    _git(origin, "add", "a.txt")
+    _git(origin, "commit", "-m", "v1")
+    v1_sha = _git(origin, "rev-parse", "HEAD")
+    (origin / "a.txt").write_text("y" * 2000, encoding="utf-8")
+    _git(origin, "add", "a.txt")
+    _git(origin, "commit", "-m", "v2")
+    _git(origin, "config", "uploadpack.allowReachableSHA1InWant", "true")
+
+    clone_dir = tmp_path / "clone_big"
+    _git(tmp_path, "clone", "--depth", "1", f"file:///{origin.as_posix()}", str(clone_dir))
+
+    tiny_settings = Settings(MAX_REPO_BYTES=100, CLONE_TIMEOUT_SECONDS=15)
+    with pytest.raises(RepoLimitError, match="max_repo_bytes"):
+        checkout_exact_commit(
+            repo_path=clone_dir,
+            target_commit_sha=v1_sha,
+            watch_root=clone_dir,
+            settings=tiny_settings,
+            protocol_file_allow="always",
+        )

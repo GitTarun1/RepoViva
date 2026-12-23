@@ -17,7 +17,7 @@ from app.scan.models import ScanExecutionResult
 from app.scan.semgrep import run_semgrep
 from app.security import redact_log_message
 
-ClonerFn = Callable[[str, Settings], AbstractContextManager[ClonedRepo]]
+ClonerFn = Callable[..., AbstractContextManager[ClonedRepo]]
 SemgrepRunnerFn = Callable[..., ScanExecutionResult]
 GitleaksRunnerFn = Callable[..., ScanExecutionResult]
 
@@ -60,15 +60,16 @@ def prepare_scan_directory(repo_dir: Path, semgrep_ignore_source: Path) -> None:
 def scan_repository(
     repo_id: UUID,
     repo_url: str,
+    target_commit_sha: str,
     settings: Settings,
     pool: ConnectionPool,
     cloner: ClonerFn = clone_repository,
     semgrep_runner: SemgrepRunnerFn = run_semgrep,
     gitleaks_runner: GitleaksRunnerFn = run_gitleaks,
 ) -> list[StoredScanSummary]:
-    """Re-clone safely, run Semgrep & Gitleaks with RepoViva configs only, and store facts."""
+    """Re-clone safely at the exact indexed commit SHA, run scanners with our configs, store facts."""
     results: list[tuple[str, ScanExecutionResult]] = []
-    with cloner(repo_url, settings) as cloned:
+    with cloner(repo_url, settings, target_commit_sha=target_commit_sha) as cloned:
         prepare_scan_directory(cloned.path, Path(settings.semgrep_ignore_path))
         commit_sha = cloned.commit_sha
         semgrep_res = semgrep_runner(

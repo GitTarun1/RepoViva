@@ -439,16 +439,17 @@ def create_app(
     def run_repo_scan(repo_id: UUID, request: Request) -> list[SecurityScanResponse]:
         with request.app.state.pool.connection() as conn:
             with conn.cursor() as cur:
-                cur.execute("SELECT url FROM repositories WHERE id = %s;", (repo_id,))
+                cur.execute("SELECT url, commit_sha FROM repositories WHERE id = %s;", (repo_id,))
                 row = cur.fetchone()
                 if row is None:
                     raise HTTPException(status_code=404, detail="Repository not found.")
-                repo_url = row[0]
+                repo_url, commit_sha = row
 
         try:
             summaries = scan_repository(
                 repo_id=repo_id,
                 repo_url=repo_url,
+                target_commit_sha=commit_sha,
                 settings=request.app.state.settings,
                 pool=request.app.state.pool,
             )

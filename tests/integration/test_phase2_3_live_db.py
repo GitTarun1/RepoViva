@@ -60,10 +60,10 @@ def test_live_phase2_fts_hybrid_eval_and_phase3_scan_separation():
     dataset = load_eval_dataset(PROJECT_ROOT / "eval_data" / "sample_40_questions.json")
 
     @contextmanager
-    def fake_cloner(raw_url: str, _cfg: Settings):
+    def fake_cloner(raw_url: str, _cfg: Settings, target_commit_sha: str | None = None):
         yield ClonedRepo(
             path=sample_repo_dir,
-            commit_sha="d" * 40,
+            commit_sha=target_commit_sha or ("d" * 40),
             parsed_url=validate_github_url(raw_url),
         )
 
@@ -147,6 +147,7 @@ def test_live_phase2_fts_hybrid_eval_and_phase3_scan_separation():
         scans = scan_repository(
             repo_id=repo_id,
             repo_url="https://github.com/repoviva-test/eval-sample",
+            target_commit_sha="d" * 40,
             settings=settings,
             pool=pool,
             cloner=fake_cloner,
