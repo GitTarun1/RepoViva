@@ -7,11 +7,12 @@ import psycopg
 
 from app.config import Settings
 from app.indexing.embedder import Embedder
+from app.retrieval.graph import search_hybrid_graph_chunks
 from app.retrieval.hybrid import search_hybrid_chunks
 from app.retrieval.keyword import search_keyword_chunks
 from app.retrieval.vector import RetrievedChunk, search_similar_chunks
 
-RetrievalMode = Literal["vector", "keyword", "hybrid"]
+RetrievalMode = Literal["vector", "keyword", "hybrid", "hybrid_graph"]
 
 
 def retrieve_chunks(
@@ -53,5 +54,18 @@ def retrieve_chunks(
             rrf_k=settings.rrf_k,
             candidate_multiplier=settings.hybrid_candidate_multiplier,
             min_vector_similarity=max(0.0, settings.min_similarity_score - 0.1),
+        )
+    if mode == "hybrid_graph":
+        query_vector = embedder.embed_query(question)
+        return search_hybrid_graph_chunks(
+            conn=conn,
+            repo_id=repo_id,
+            question=question,
+            query_embedding=query_vector,
+            top_k=k,
+            rrf_k=settings.rrf_k,
+            candidate_multiplier=settings.hybrid_candidate_multiplier,
+            min_vector_similarity=max(0.0, settings.min_similarity_score - 0.1),
+            neighbor_weight=settings.graph_neighbor_weight,
         )
     raise ValueError(f"Unsupported retrieval mode: {mode!r}")

@@ -7,13 +7,19 @@ from pathlib import Path
 import time
 from uuid import UUID
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from psycopg_pool import ConnectionPool
 
+from app.api.rate_limit import (
+    SlidingWindowRateLimiter,
+    client_ip_from_request,
+    rate_limit_exceeded_response,
+)
 from app.api.schemas import (
     AskRequest,
     AskResponse,
     CitationResponse,
+    CodeEdgeResponse,
     CreateQuizRequest,
     CreateRepoRequest,
     EvalRunRequest,
@@ -26,6 +32,7 @@ from app.api.schemas import (
     QuizQuestionResponse,
     QuizResponse,
     RepoDetailResponse,
+    RepoGraphResponse,
     RepoScansResponse,
     RepoSummaryResponse,
     RouteRequest,
@@ -105,10 +112,23 @@ def create_app(
 
     app = FastAPI(
         title="RepoViva API",
-        description="Phases 1-5: Ask, Evaluate, Scan, Quiz, and Router.",
-        version="0.5.0",
+        description="Phases 1-7: Ask, Evaluate, Scan, Quiz, Router, Code Graph, and Ship.",
+        version="1.0.0",
         lifespan=lifespan,
     )
+    app.state.rate_limiter = SlidingWindowRateLimiter(
+        max_requests=cfg.rate_limit_requests,
+        window_seconds=cfg.rate_limit_window_seconds,
+    )
+
+    @app.middleware("http")
+    async def rate_limit_middleware(request: Request, call_next):
+        if cfg.rate_limit_enabled and request.url.path != "/health":
+            limiter: SlidingWindowRateLimiter = request.app.state.rate_limiter
+            allowed, retry_after = limiter.check(client_ip_from_request(request))
+            if not allowed:
+                return rate_limit_exceeded_response(retry_after)
+        return await call_next(request)
 
     @app.get("/health", response_model=HealthResponse)
     def health(request: Request) -> HealthResponse:
@@ -781,6 +801,91 @@ def create_app(
             intent=decision.intent,
             confidence=decision.confidence,
             scores=decision.scores,
+        )
+
+    # --- Phase 6: Code Graph endpoint ---
+
+    @app.get("/repos/{repo_id}/graph", response_model=RepoGraphResponse)
+    def get_repo_graph(
+        repo_id: UUID,
+        request: Request,
+        chunk_id: int | None = Query(default=None, ge=1),
+        symbol: str | None = Query(default=None, min_length=1, max_length=120),
+        limit: int = Query(default=100, ge=1, le=500),
+    ) -> RepoGraphResponse:
+        with request.app.state.pool.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1 FROM repositories WHERE id = %s;", (repo_id,))
+                if cur.fetchone() is None:
+                    raise HTTPException(status_code=404, detail="Repository not found.")
+
+                cur.execute(
+                    """
+                    SELECT
+                        COUNT(*) AS total,
+                        COUNT(target_chunk_id) AS resolved
+                    FROM code_edges
+                    WHERE repo_id = %s;
+                    """,
+                    (repo_id,),
+                )
+                total_edges, resolved_edges = (int(x) for x in cur.fetchone())
+
+                conditions = ["e.repo_id = %s"]
+                params: list = [repo_id]
+                if chunk_id is not None:
+                    conditions.append("(e.source_chunk_id = %s OR e.target_chunk_id = %s)")
+                    params.extend([chunk_id, chunk_id])
+                if symbol is not None:
+                    conditions.append("lower(e.target_symbol) = lower(%s)")
+                    params.append(symbol.strip())
+                params.append(limit)
+
+                where_sql = " AND ".join(conditions)
+                cur.execute(
+                    f"""
+                    SELECT
+                        e.id,
+                        e.source_chunk_id,
+                        sc.file_path,
+                        sc.symbol_name,
+                        e.target_symbol,
+                        e.target_chunk_id,
+                        tc.file_path,
+                        tc.symbol_name,
+                        e.edge_kind,
+                        e.line_number
+                    FROM code_edges e
+                    JOIN code_chunks sc ON sc.id = e.source_chunk_id
+                    LEFT JOIN code_chunks tc ON tc.id = e.target_chunk_id
+                    WHERE {where_sql}
+                    ORDER BY e.id ASC
+                    LIMIT %s;
+                    """,
+                    params,
+                )
+                rows = cur.fetchall()
+
+        return RepoGraphResponse(
+            repo_id=repo_id,
+            total_edges=total_edges,
+            resolved_edges=resolved_edges,
+            unresolved_edges=total_edges - resolved_edges,
+            edges=[
+                CodeEdgeResponse(
+                    id=int(r[0]),
+                    source_chunk_id=int(r[1]),
+                    source_file_path=r[2],
+                    source_symbol_name=r[3],
+                    target_symbol=r[4],
+                    target_chunk_id=(int(r[5]) if r[5] is not None else None),
+                    target_file_path=r[6],
+                    target_symbol_name=r[7],
+                    edge_kind=r[8],
+                    line_number=int(r[9]),
+                )
+                for r in rows
+            ],
         )
 
     return app

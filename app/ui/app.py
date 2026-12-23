@@ -4,11 +4,21 @@ import os
 import httpx
 import streamlit as st
 
-from app.ui.state import (
-    clear_index_message,
-    pop_or_read_index_message,
-    record_index_message,
-)
+if __package__:
+    from app.ui.state import (
+        clear_index_message,
+        pop_or_read_index_message,
+        record_index_message,
+    )
+else:
+    # When launched via `streamlit run app/ui/app.py`, `__package__` is empty and
+    # Python puts `app/ui/` on sys.path[0], so import sibling `state.py` directly
+    # without letting `app.py` shadow the top-level `app/` package.
+    from state import (
+        clear_index_message,
+        pop_or_read_index_message,
+        record_index_message,
+    )
 
 API_BASE_URL = os.getenv("API_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
 
@@ -91,15 +101,22 @@ col2.metric("Source Files", selected_repo["file_count"])
 col3.metric("Chunks", selected_repo["chunk_count"])
 col4.metric("Indexing Errors", selected_repo["error_count"])
 
-tab_ask, tab_eval, tab_scan, tab_quiz, tab_router = st.tabs(
-    ["Ask (Phase 1)", "Evaluate (Phase 2)", "Scan (Phase 3)", "Quiz (Phase 4)", "Router (Phase 5)"]
+tab_ask, tab_eval, tab_scan, tab_quiz, tab_router, tab_graph = st.tabs(
+    [
+        "Ask (Phase 1)",
+        "Evaluate (Phase 2)",
+        "Scan (Phase 3)",
+        "Quiz (Phase 4)",
+        "Router (Phase 5)",
+        "Code Graph (Phase 6)",
+    ]
 )
 
 with tab_ask:
     st.subheader("Ask a Question")
     retrieval_mode = st.radio(
         "Retrieval mode",
-        ["vector", "keyword", "hybrid"],
+        ["vector", "keyword", "hybrid", "hybrid_graph"],
         horizontal=True,
         index=2,
     )
@@ -157,7 +174,7 @@ with tab_eval:
         "Dataset JSON path (under eval_data/)",
         value="eval_data/sample_40_questions.json",
     )
-    eval_mode = st.selectbox("Mode to run", ["vector", "keyword", "hybrid"], index=2)
+    eval_mode = st.selectbox("Mode to run", ["vector", "keyword", "hybrid", "hybrid_graph"], index=2)
     st.info(
         "For full LLM evaluations (with generation, faithfulness, and abstention), run the CLI "
         "so Groq rate limits or long runs never hit the UI timeout:\n\n"
@@ -324,3 +341,23 @@ with tab_router:
                 st.json(res["scores"])
             except Exception as exc:  # noqa: BLE001
                 st.error(str(exc))
+
+with tab_graph:
+    st.subheader("Code Graph (Call & Inheritance Edges)")
+    symbol_filter = st.text_input("Filter by target symbol (optional)", placeholder="apply_discount")
+    try:
+        query_suffix = f"?symbol={symbol_filter.strip()}" if symbol_filter.strip() else ""
+        graph_data = _api_get(f"/repos/{selected_repo['id']}/graph{query_suffix}")
+    except Exception as exc:  # noqa: BLE001
+        st.error(str(exc))
+        graph_data = None
+
+    if graph_data:
+        g1, g2, g3 = st.columns(3)
+        g1.metric("Total Edges", graph_data["total_edges"])
+        g2.metric("Resolved In-Repo", graph_data["resolved_edges"])
+        g3.metric("External / Unresolved", graph_data["unresolved_edges"])
+        if graph_data["edges"]:
+            st.dataframe(graph_data["edges"], use_container_width=True)
+        else:
+            st.info("No matching code edges found for this repository.")

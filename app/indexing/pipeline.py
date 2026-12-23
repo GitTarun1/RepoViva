@@ -12,6 +12,12 @@ from psycopg_pool import ConnectionPool
 from app.config import Settings
 from app.indexing.chunker import chunk_source_code
 from app.indexing.embedder import Embedder
+from app.indexing.graph import (
+    ExtractedEdge,
+    StoredChunkRef,
+    extract_code_edges,
+    resolve_target_chunk_id,
+)
 from app.ingestion.cloner import ClonedRepo, CloneError, clone_repository
 from app.ingestion.filters import FileSkipError, RepoLimitError, discover_source_files
 from app.security import SecurityValidationError, mask_secrets, redact_log_message
@@ -34,6 +40,7 @@ class IndexSummary:
     total_bytes: int
     indexing_duration_ms: int
     error_count: int
+    edge_count: int = 0
     already_indexed: bool = False
 
 
@@ -158,6 +165,7 @@ def index_repository(
             errors.extend(skip_errors)
 
             masked_chunks = []
+            extracted_edges: list[ExtractedEdge] = []
             for src_file in source_files:
                 _check_deadline(start, settings.index_timeout_seconds)
                 try:
@@ -174,6 +182,14 @@ def index_repository(
                         language=src_file.language,
                         source_text=raw_text,
                         max_lines=settings.max_chunk_lines,
+                    )
+                    extracted_edges.extend(
+                        extract_code_edges(
+                            file_path=src_file.rel_path,
+                            language=src_file.language,
+                            source_text=raw_text,
+                            chunks=raw_chunks,
+                        )
                     )
                 except Exception as exc:  # noqa: BLE001
                     errors.append(
@@ -197,6 +213,8 @@ def index_repository(
 
             duration_ms = int((time.monotonic() - start) * 1000)
 
+            stored_chunk_refs: list[StoredChunkRef] = []
+            chunk_id_by_key: dict[tuple[str, int], int] = {}
             with pool.connection() as conn:
                 with conn.cursor() as cur:
                     for (chunk, safe_content), vector in zip(masked_chunks, vectors, strict=True):
@@ -207,7 +225,8 @@ def index_repository(
                                 symbol_name, symbol_kind, start_line, end_line,
                                 content, content_hash, embedding
                             )
-                            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s);
+                            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                            RETURNING id;
                             """,
                             (
                                 repo_id,
@@ -223,6 +242,47 @@ def index_repository(
                                 vector,
                             ),
                         )
+                        new_chunk_id = int(cur.fetchone()[0])
+                        chunk_id_by_key[(chunk.file_path, chunk.start_line)] = new_chunk_id
+                        stored_chunk_refs.append(
+                            StoredChunkRef(
+                                chunk_id=new_chunk_id,
+                                file_path=chunk.file_path,
+                                start_line=chunk.start_line,
+                                symbol_name=chunk.symbol_name,
+                            )
+                        )
+
+                    edge_count = 0
+                    for edge in extracted_edges:
+                        src_id = chunk_id_by_key.get((edge.source_file_path, edge.source_start_line))
+                        if src_id is None:
+                            continue
+                        tgt_id = resolve_target_chunk_id(
+                            target_symbol=edge.target_symbol,
+                            source_file_path=edge.source_file_path,
+                            source_chunk_id=src_id,
+                            chunk_refs=stored_chunk_refs,
+                        )
+                        cur.execute(
+                            """
+                            INSERT INTO code_edges (
+                                repo_id, commit_sha, source_chunk_id,
+                                target_symbol, target_chunk_id, edge_kind, line_number
+                            )
+                            VALUES (%s, %s, %s, %s, %s, %s, %s);
+                            """,
+                            (
+                                repo_id,
+                                commit_sha,
+                                src_id,
+                                edge.target_symbol,
+                                tgt_id,
+                                edge.edge_kind,
+                                edge.line_number,
+                            ),
+                        )
+                        edge_count += 1
 
                     _insert_errors(cur, repo_id, errors)
                     cur.execute(
@@ -253,6 +313,7 @@ def index_repository(
                 total_bytes=total_bytes,
                 indexing_duration_ms=duration_ms,
                 error_count=len(errors),
+                edge_count=edge_count,
             )
         except (RepoLimitError, IndexingTimeoutError, SecurityValidationError, CloneError, Exception) as exc:
             duration_ms = int((time.monotonic() - start) * 1000)
