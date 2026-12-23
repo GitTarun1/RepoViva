@@ -4,11 +4,21 @@ import os
 import httpx
 import streamlit as st
 
-from app.ui.state import (
-    clear_index_message,
-    pop_or_read_index_message,
-    record_index_message,
-)
+if __package__:
+    from app.ui.state import (
+        clear_index_message,
+        pop_or_read_index_message,
+        record_index_message,
+    )
+else:
+    # When launched via `streamlit run app/ui/app.py`, `__package__` is empty and
+    # Python puts `app/ui/` on sys.path[0], so import sibling `state.py` directly
+    # without letting `app.py` shadow the top-level `app/` package.
+    from state import (
+        clear_index_message,
+        pop_or_read_index_message,
+        record_index_message,
+    )
 
 API_BASE_URL = os.getenv("API_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
 
