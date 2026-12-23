@@ -74,6 +74,56 @@ def test_parse_semgrep_json_masks_secrets_and_normalizes_paths(tmp_path):
     assert REDACTED in f.snippet_masked
 
 
+def test_parse_semgrep_json_reads_file_lines_when_requires_login_and_masks_private_key_block(tmp_path):
+    target_dir = tmp_path / "repo"
+    target_dir.mkdir()
+    secret_body = "MIIEowIBAAKCAQEA_SUPER_SECRET_KEY_BODY"
+    key_file = target_dir / "keys.py"
+    key_file.write_text(
+        "KEY = '''\n"
+        "-----BEGIN RSA PRIVATE KEY-----\n"
+        f"{secret_body}\n"
+        "-----END RSA PRIVATE KEY-----\n"
+        "'''\n"
+        "eval(KEY)\n",
+        encoding="utf-8",
+    )
+    payload = {
+        "results": [
+            {
+                "check_id": "repoviva-py-eval-exec",
+                "path": str(key_file),
+                "start": {"line": 3},
+                "end": {"line": 3},
+                "extra": {
+                    "severity": "ERROR",
+                    "message": "Matched inside private key block.",
+                    "lines": "requires login",
+                },
+            },
+            {
+                "check_id": "repoviva-py-eval-exec",
+                "path": str(key_file),
+                "start": {"line": 6},
+                "end": {"line": 6},
+                "extra": {
+                    "severity": "ERROR",
+                    "message": "Avoid eval.",
+                    "lines": "requires login",
+                },
+            },
+        ]
+    }
+    findings = parse_semgrep_json(json.dumps(payload), target_dir)
+    assert len(findings) == 2
+    # Line 3 is inside a multi-line PEM private key block — whole-file masking MUST redact it!
+    assert findings[0].snippet_masked != "requires login"
+    assert secret_body not in findings[0].snippet_masked
+    assert REDACTED in findings[0].snippet_masked
+    # Line 6 is real code read from disk.
+    assert findings[1].snippet_masked == "eval(KEY)"
+
+
 def test_run_semgrep_uses_own_config_flags_and_handles_missing_binary(tmp_path, monkeypatch):
     cfg = tmp_path / "our_rules.yml"
     cfg.write_text("rules: []\n", encoding="utf-8")

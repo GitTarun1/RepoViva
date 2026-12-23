@@ -2,13 +2,19 @@
 
 import json
 from pathlib import Path
+import re
 import subprocess
 import time
 
 from app.scan.models import RawFinding, ScanExecutionResult
-from app.security import mask_secrets, redact_log_message
+from app.security import REDACTED, is_safe_relative_path, mask_secrets, redact_log_message
 
 SEMGREP_CONFIG_VERSION = "repoviva-semgrep-v1"
+_REQUIRES_LOGIN_MARKER = "requires login"
+_PRIVATE_KEY_BLOCK_RE = re.compile(
+    r"(-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----)(.*?)(-----END [A-Z0-9 ]*PRIVATE KEY-----)",
+    re.DOTALL,
+)
 
 
 def _normalize_rel_path(raw_path: str, repo_dir: Path) -> str:
@@ -34,24 +40,75 @@ def _get_version(binary: str) -> str | None:
     return None
 
 
+def _mask_private_key_blocks_preserve_lines(full_text: str) -> str:
+    """Replace lines inside PEM private key blocks with [REDACTED] without shifting line numbers."""
+
+    def _replace(match: re.Match[str]) -> str:
+        header, body, footer = match.group(1), match.group(2), match.group(3)
+        masked_body = re.sub(r"[^\r\n]+", REDACTED, body)
+        return f"{header}{masked_body}{footer}"
+
+    return _PRIVATE_KEY_BLOCK_RE.sub(_replace, full_text)
+
+
+def _read_masked_snippet(
+    raw_path: str,
+    repo_dir: Path,
+    start_line: int,
+    end_line: int,
+    file_cache: dict[str, list[str] | None],
+) -> str:
+    """Safely read start_line..end_line from cloned repo after whole-file key-block masking."""
+    rel = _normalize_rel_path(raw_path, repo_dir)
+    if rel not in file_cache:
+        candidate = (repo_dir / rel)
+        if not candidate.is_file() or not is_safe_relative_path(repo_dir, candidate):
+            file_cache[rel] = None
+        else:
+            try:
+                raw_text = candidate.read_text(encoding="utf-8", errors="replace")
+                masked_text = _mask_private_key_blocks_preserve_lines(raw_text)
+                file_cache[rel] = masked_text.splitlines()
+            except OSError:
+                file_cache[rel] = None
+
+    lines = file_cache[rel]
+    if not lines:
+        return ""
+    lo = max(1, start_line)
+    hi = min(len(lines), max(lo, end_line))
+    if lo > len(lines):
+        return ""
+    sliced = "\n".join(lines[lo - 1 : hi])
+    return mask_secrets(sliced).strip()
+
+
 def parse_semgrep_json(raw_json: str, repo_dir: Path) -> list[RawFinding]:
     """Parse Semgrep JSON output into masked deterministic RawFinding objects."""
     data = json.loads(raw_json)
     findings: list[RawFinding] = []
+    file_cache: dict[str, list[str] | None] = {}
     for item in data.get("results", []):
         extra = item.get("extra") or {}
         start = item.get("start") or {}
         end = item.get("end") or {}
         start_line = max(1, int(start.get("line") or 1))
         end_line = max(start_line, int(end.get("line") or start_line))
+        raw_path = str(item.get("path") or "")
         message = mask_secrets(str(extra.get("message") or item.get("check_id") or "Finding"))
-        snippet = mask_secrets(str(extra.get("lines") or "")).strip()
+
+        raw_lines = str(extra.get("lines") or "").strip()
+        if not raw_lines or raw_lines.lower() == _REQUIRES_LOGIN_MARKER:
+            snippet = _read_masked_snippet(raw_path, repo_dir, start_line, end_line, file_cache)
+        else:
+            snippet = mask_secrets(raw_lines).strip()
+
         findings.append(
             RawFinding(
                 scanner="semgrep",
                 rule_id=str(item.get("check_id") or "unknown-rule"),
                 severity=str(extra.get("severity") or "WARNING").upper(),
-                file_path=_normalize_rel_path(str(item.get("path") or ""), repo_dir),
+                file_path=_normalize_rel_path(raw_path, repo_dir),
                 start_line=start_line,
                 end_line=end_line,
                 raw_message=message,
