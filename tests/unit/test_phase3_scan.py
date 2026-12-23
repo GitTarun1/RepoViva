@@ -29,6 +29,13 @@ def test_scanner_configs_exist_and_parse():
     assert len(parsed_toml["rules"]) >= 6
 
 
+def test_gitleaks_config_extends_default_rules():
+    gitleaks_cfg = PROJECT_ROOT / "scanner_configs" / "gitleaks.toml"
+    parsed_toml = tomllib.loads(gitleaks_cfg.read_text(encoding="utf-8"))
+    assert parsed_toml.get("extend", {}).get("useDefault") is True
+    assert len(parsed_toml.get("rules", [])) >= 8
+
+
 def test_semgrep_rules_do_not_mix_top_level_pattern_and_pattern_not():
     semgrep_cfg = PROJECT_ROOT / "scanner_configs" / "semgrep_rules.yml"
     parsed_yaml = yaml.safe_load(semgrep_cfg.read_text(encoding="utf-8"))

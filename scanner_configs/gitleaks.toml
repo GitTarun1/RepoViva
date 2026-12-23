@@ -2,6 +2,9 @@
 # Always passed explicitly via --config; target repository .gitleaks.toml is ignored.
 title = "RepoViva Gitleaks Config"
 
+[extend]
+useDefault = true
+
 [[rules]]
 id = "github-token"
 description = "GitHub personal access or app token"
