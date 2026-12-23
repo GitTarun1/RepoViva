@@ -158,23 +158,25 @@ with tab_eval:
         value="eval_data/sample_40_questions.json",
     )
     eval_mode = st.selectbox("Mode to run", ["vector", "keyword", "hybrid"], index=2)
-    run_generation = st.checkbox(
-        "Run LLM generation + faithfulness & abstention checks (uses Groq quota)",
-        value=False,
+    st.info(
+        "For full LLM evaluations (with generation, faithfulness, and abstention), run the CLI "
+        "so Groq rate limits or long runs never hit the UI timeout:\n\n"
+        f"`python -m app.evaluation.cli run --repo-id {selected_repo['id']} --mode {eval_mode} "
+        f"--dataset {dataset_path.strip()} --run-generation`"
     )
-    if st.button("Run evaluation"):
-        with st.spinner(f"Running {eval_mode} evaluation..."):
+    if st.button("Run fast retrieval-only evaluation"):
+        with st.spinner(f"Running retrieval-only {eval_mode} evaluation..."):
             try:
                 _api_post(
                     f"/repos/{selected_repo['id']}/eval",
                     {
                         "retrieval_mode": eval_mode,
                         "dataset_path": dataset_path.strip(),
-                        "run_generation": run_generation,
+                        "run_generation": False,
                     },
                     timeout=300.0,
                 )
-                st.success(f"Completed {eval_mode} evaluation run.")
+                st.success(f"Completed {eval_mode} retrieval-only evaluation run.")
             except Exception as exc:  # noqa: BLE001
                 st.error(str(exc))
 

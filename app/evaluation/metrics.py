@@ -96,3 +96,53 @@ def mean_or_none(values: Sequence[float | None]) -> float | None:
     if not present:
         return None
     return round(sum(present) / len(present), 4)
+
+
+def _row_completed(row: dict) -> bool:
+    return row.get("generation_status") in ("ok", "skipped")
+
+
+def summarize_common_questions(rows_by_mode: dict[str, list[dict]]) -> dict:
+    """Compare retrieval modes strictly on questions completed by ALL provided modes."""
+    if not rows_by_mode:
+        return {"common_question_count": 0, "common_question_ids": [], "modes": {}}
+
+    id_sets: list[set[str]] = []
+    indexed_by_mode: dict[str, dict[str, dict]] = {}
+    for mode, rows in rows_by_mode.items():
+        completed = {str(r["question_id"]): r for r in rows if _row_completed(r)}
+        indexed_by_mode[mode] = completed
+        id_sets.append(set(completed.keys()))
+
+    common_ids = sorted(set.intersection(*id_sets)) if id_sets else []
+    modes_summary: dict[str, dict[str, float | None]] = {}
+
+    for mode, by_id in indexed_by_mode.items():
+        subset = [by_id[qid] for qid in common_ids]
+        answerable = [r for r in subset if not r.get("is_unanswerable")]
+        recalls = [r.get("recalled_at_5") for r in answerable]
+        rrs = [r.get("reciprocal_rank") for r in answerable]
+        citations = [r.get("citation_valid") for r in answerable]
+        faith = [
+            (1.0 if r["faithfulness_ok"] else 0.0)
+            for r in answerable
+            if r.get("faithfulness_ok") is not None
+        ]
+        abstentions = [
+            abstention_accuracy(bool(r.get("is_unanswerable")), bool(r["abstained"]))
+            for r in subset
+            if r.get("abstained") is not None
+        ]
+        modes_summary[mode] = {
+            "recall_at_5": mean_or_none(recalls),
+            "mrr": mean_or_none(rrs),
+            "citation_accuracy": mean_or_none(citations),
+            "faithfulness_score": mean_or_none(faith),
+            "abstention_accuracy": mean_or_none(abstentions),
+        }
+
+    return {
+        "common_question_count": len(common_ids),
+        "common_question_ids": common_ids,
+        "modes": modes_summary,
+    }

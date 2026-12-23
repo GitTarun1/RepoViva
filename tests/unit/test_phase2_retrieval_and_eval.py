@@ -136,3 +136,33 @@ def test_judge_faithfulness_parses_verdict_and_returns_none_on_invalid_json():
     assert judge_faithfulness("tax?", "0.18", [chunk], _JudgeLLM('{"faithful": true, "reason": "ok"}')) is True
     assert judge_faithfulness("tax?", "0.99", [chunk], _JudgeLLM('{"faithful": false, "reason": "wrong"}')) is False
     assert judge_faithfulness("tax?", "0.18", [chunk], _JudgeLLM("not json")) is None
+
+
+def test_compare_modes_on_common_completed_questions_only():
+    from app.evaluation.metrics import summarize_common_questions
+
+    rows_by_mode = {
+        "vector": [
+            {"question_id": "q1", "is_unanswerable": False, "generation_status": "ok", "recalled_at_5": 1.0, "reciprocal_rank": 1.0, "citation_valid": 1.0, "faithfulness_ok": True, "abstained": False},
+            {"question_id": "q2", "is_unanswerable": False, "generation_status": "ok", "recalled_at_5": 0.0, "reciprocal_rank": 0.0, "citation_valid": 0.0, "faithfulness_ok": False, "abstained": False},
+            {"question_id": "q3", "is_unanswerable": True, "generation_status": "failed", "recalled_at_5": None, "reciprocal_rank": None, "citation_valid": None, "faithfulness_ok": None, "abstained": None},
+        ],
+        "keyword": [
+            {"question_id": "q1", "is_unanswerable": False, "generation_status": "ok", "recalled_at_5": 1.0, "reciprocal_rank": 0.5, "citation_valid": 1.0, "faithfulness_ok": True, "abstained": False},
+            {"question_id": "q2", "is_unanswerable": False, "generation_status": "failed", "recalled_at_5": 1.0, "reciprocal_rank": 1.0, "citation_valid": None, "faithfulness_ok": None, "abstained": None},
+            {"question_id": "q3", "is_unanswerable": True, "generation_status": "ok", "recalled_at_5": None, "reciprocal_rank": None, "citation_valid": None, "faithfulness_ok": None, "abstained": True},
+        ],
+        "hybrid": [
+            {"question_id": "q1", "is_unanswerable": False, "generation_status": "ok", "recalled_at_5": 1.0, "reciprocal_rank": 1.0, "citation_valid": 1.0, "faithfulness_ok": True, "abstained": False},
+            {"question_id": "q2", "is_unanswerable": False, "generation_status": "ok", "recalled_at_5": 1.0, "reciprocal_rank": 1.0, "citation_valid": 1.0, "faithfulness_ok": True, "abstained": False},
+            {"question_id": "q3", "is_unanswerable": True, "generation_status": "ok", "recalled_at_5": None, "reciprocal_rank": None, "citation_valid": None, "faithfulness_ok": None, "abstained": True},
+        ],
+    }
+
+    summary = summarize_common_questions(rows_by_mode)
+    # Only q1 succeeded across ALL THREE modes!
+    assert summary["common_question_count"] == 1
+    assert summary["common_question_ids"] == ["q1"]
+    assert summary["modes"]["vector"]["recall_at_5"] == 1.0
+    assert summary["modes"]["keyword"]["mrr"] == 0.5
+    assert summary["modes"]["hybrid"]["citation_accuracy"] == 1.0

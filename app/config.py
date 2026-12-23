@@ -29,6 +29,13 @@ class Settings(BaseSettings):
     )
     groq_reasoning_effort: str | None = Field(default=None, alias="GROQ_REASONING_EFFORT")
     groq_timeout_seconds: float = Field(default=30.0, gt=0, alias="GROQ_TIMEOUT_SECONDS")
+    groq_max_retries: int = Field(default=3, ge=0, le=10, alias="GROQ_MAX_RETRIES")
+    groq_max_retry_wait_seconds: float = Field(
+        default=30.0,
+        ge=0,
+        le=300,
+        alias="GROQ_MAX_RETRY_WAIT_SECONDS",
+    )
 
     # Local embeddings
     embedding_model: str = Field(

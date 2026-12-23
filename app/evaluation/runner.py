@@ -1,5 +1,6 @@
-"""Evaluation benchmark runner comparing vector, keyword, and hybrid retrieval."""
+"""Resumable evaluation runner saving results per question and handling Groq rate limits."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 import json
 import logging
@@ -17,9 +18,10 @@ from app.evaluation.metrics import (
     mean_or_none,
     recall_at_k,
     reciprocal_rank,
+    summarize_common_questions,
 )
 from app.indexing.embedder import Embedder
-from app.llm.base import LLMClient, LLMOutputError
+from app.llm.base import LLMClient, LLMError, LLMOutputError, LLMRateLimitError
 from app.llm.qa import answer_question
 from app.retrieval.service import RetrievalMode, retrieve_chunks
 from app.retrieval.vector import RetrievedChunk
@@ -46,16 +48,21 @@ class EvalRunSummary:
     repo_id: UUID
     dataset_version: str
     retrieval_mode: RetrievalMode
+    status: str
     total_questions: int
     answerable_count: int
     unanswerable_count: int
+    completed_count: int
+    failed_count: int
     recall_at_5: float | None
     mrr: float | None
     citation_accuracy: float | None
     faithfulness_score: float | None
     abstention_accuracy: float | None
     avg_latency_ms: float
+    unfinished_question_ids: list[str]
     notes: str | None = None
+    error_message: str | None = None
 
 
 def judge_faithfulness(
@@ -95,6 +102,92 @@ def judge_faithfulness(
         return None
 
 
+def _recompute_run_aggregates(conn, run_id: UUID) -> dict:
+    """Compute metrics strictly from persisted succeeded rows (never counting failed calls)."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT
+                question_id, is_unanswerable, recalled_at_5, reciprocal_rank,
+                abstained, citation_valid, faithfulness_ok, latency_ms,
+                generation_status
+            FROM eval_results
+            WHERE run_id = %s
+            ORDER BY question_id ASC;
+            """,
+            (run_id,),
+        )
+        rows = cur.fetchall()
+
+    recalls: list[float | None] = []
+    rrs: list[float | None] = []
+    citations: list[float | None] = []
+    faithfulness: list[float | None] = []
+    abstentions: list[float | None] = []
+    latencies: list[int] = []
+    completed_count = 0
+    failed_count = 0
+    done_ids: set[str] = set()
+
+    for qid, is_unans, rec5, rr, abstained, cite_valid, faithful_ok, latency_ms, gen_status in rows:
+        latencies.append(int(latency_ms))
+        if gen_status in ("ok", "skipped"):
+            completed_count += 1
+            done_ids.add(str(qid))
+        elif gen_status == "failed":
+            failed_count += 1
+
+        if not is_unans:
+            recalls.append(float(rec5) if rec5 is not None else None)
+            rrs.append(float(rr) if rr is not None else None)
+            if gen_status == "ok":
+                citations.append(float(cite_valid) if cite_valid is not None else None)
+                if faithful_ok is not None:
+                    faithfulness.append(1.0 if faithful_ok else 0.0)
+
+        if gen_status == "ok" and abstained is not None:
+            abstentions.append(abstention_accuracy(bool(is_unans), bool(abstained)))
+
+    return {
+        "completed_count": completed_count,
+        "failed_count": failed_count,
+        "done_ids": done_ids,
+        "recall_at_5": mean_or_none(recalls),
+        "mrr": mean_or_none(rrs),
+        "citation_accuracy": mean_or_none(citations),
+        "faithfulness_score": mean_or_none(faithfulness),
+        "abstention_accuracy": mean_or_none(abstentions),
+        "avg_latency_ms": round(sum(latencies) / len(latencies), 2) if latencies else 0.0,
+    }
+
+
+def _upsert_eval_result(conn, row: tuple) -> None:
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO eval_results (
+                run_id, question_id, question, expected_sources,
+                retrieved_sources, is_unanswerable, recalled_at_5,
+                reciprocal_rank, abstained, citation_valid,
+                faithfulness_ok, latency_ms, generation_status, error_message
+            )
+            VALUES (%s, %s, %s, %s::jsonb, %s::jsonb, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (run_id, question_id) DO UPDATE SET
+                retrieved_sources = EXCLUDED.retrieved_sources,
+                recalled_at_5 = EXCLUDED.recalled_at_5,
+                reciprocal_rank = EXCLUDED.reciprocal_rank,
+                abstained = EXCLUDED.abstained,
+                citation_valid = EXCLUDED.citation_valid,
+                faithfulness_ok = EXCLUDED.faithfulness_ok,
+                latency_ms = EXCLUDED.latency_ms,
+                generation_status = EXCLUDED.generation_status,
+                error_message = EXCLUDED.error_message;
+            """,
+            row,
+        )
+    conn.commit()
+
+
 def run_evaluation(
     repo_id: UUID,
     dataset: EvalDataset,
@@ -106,27 +199,78 @@ def run_evaluation(
     run_generation: bool = False,
     top_k: int = 5,
     notes: str | None = None,
+    resume_run_id: UUID | None = None,
+    progress_cb: Callable[[int, int, str, str], None] | None = None,
 ) -> EvalRunSummary:
-    """Evaluate one retrieval mode on dataset and persist run + per-question results."""
-    run_id = uuid4()
-    answerable_recalls: list[float | None] = []
-    answerable_rrs: list[float | None] = []
-    citation_scores: list[float | None] = []
-    faithfulness_scores: list[float | None] = []
-    abstention_scores: list[float | None] = []
-    latencies: list[int] = []
-    per_question_rows: list[tuple] = []
+    """Evaluate one mode, committing after every question so interrupted runs can resume."""
+    answerable_count = sum(1 for q in dataset.questions if not q.is_unanswerable)
+    unanswerable_count = sum(1 for q in dataset.questions if q.is_unanswerable)
+    total_questions = len(dataset.questions)
 
-    answerable_count = 0
-    unanswerable_count = 0
-    generation_errors = 0
+    run_id = resume_run_id or uuid4()
+    already_done: set[str] = set()
+    stopped_error: str | None = None
+    use_generation = bool(run_generation and llm_client is not None)
 
     with pool.connection() as conn:
-        for q in dataset.questions:
-            if q.is_unanswerable:
-                unanswerable_count += 1
-            else:
-                answerable_count += 1
+        if resume_run_id is not None:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT repo_id, retrieval_mode, dataset_version FROM eval_runs WHERE id = %s;",
+                    (resume_run_id,),
+                )
+                existing = cur.fetchone()
+                if existing is None:
+                    raise ValueError(f"Eval run {resume_run_id} not found.")
+                if existing[0] != repo_id or existing[1] != mode or existing[2] != dataset.dataset_version:
+                    raise ValueError(
+                        "Cannot resume: repo_id, retrieval_mode, or dataset_version does not match."
+                    )
+                cur.execute(
+                    """
+                    SELECT question_id FROM eval_results
+                    WHERE run_id = %s AND generation_status IN ('ok', 'skipped');
+                    """,
+                    (resume_run_id,),
+                )
+                already_done = {str(r[0]) for r in cur.fetchall()}
+                cur.execute(
+                    "UPDATE eval_runs SET status = 'running', error_message = NULL WHERE id = %s;",
+                    (run_id,),
+                )
+            conn.commit()
+        else:
+            initial_notes = (notes or "").strip()
+            if not use_generation:
+                initial_notes = f"{initial_notes} Retrieval-only run (generation/faithfulness not executed).".strip()
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO eval_runs (
+                        id, repo_id, dataset_version, retrieval_mode,
+                        total_questions, answerable_count, unanswerable_count,
+                        completed_count, failed_count, avg_latency_ms, status, notes
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, 0, 0, 0, 'running', %s);
+                    """,
+                    (
+                        run_id,
+                        repo_id,
+                        dataset.dataset_version,
+                        mode,
+                        total_questions,
+                        answerable_count,
+                        unanswerable_count,
+                        initial_notes or None,
+                    ),
+                )
+            conn.commit()
+
+        for idx, q in enumerate(dataset.questions, start=1):
+            if q.id in already_done:
+                if progress_cb:
+                    progress_cb(idx, total_questions, q.id, "resumed-skip")
+                continue
 
             start = time.monotonic()
             retrieved = retrieve_chunks(
@@ -139,28 +283,26 @@ def run_evaluation(
                 top_k=top_k,
             )
             retrieval_ms = int((time.monotonic() - start) * 1000)
-            latencies.append(retrieval_ms)
 
             rec5: float | None = None
             rr: float | None = None
             if not q.is_unanswerable:
                 rec5 = recall_at_k(retrieved, q.expected_sources, k=top_k)
                 rr = reciprocal_rank(retrieved, q.expected_sources, k=top_k)
-                answerable_recalls.append(rec5)
-                answerable_rrs.append(rr)
 
             abstained: bool | None = None
             cite_valid: float | None = None
             faithful_ok: bool | None = None
+            gen_status = "skipped"
+            err_msg: str | None = None
+            stop_run = False
 
-            if run_generation and llm_client is not None:
+            if use_generation and llm_client is not None:
                 try:
                     ans = answer_question(q.question, retrieved, llm_client)
                     abstained = ans.abstained
-                    abstention_scores.append(abstention_accuracy(q.is_unanswerable, ans.abstained))
                     if not q.is_unanswerable:
                         cite_valid = citation_accuracy(ans.citations, retrieved, q.expected_sources)
-                        citation_scores.append(cite_valid)
                         if not ans.abstained and ans.citations:
                             cited_ids = {c.chunk_id for c in ans.citations}
                             cited_chunks = [c for c in retrieved if c.chunk_id in cited_ids]
@@ -170,11 +312,23 @@ def run_evaluation(
                                 cited_chunks,
                                 llm_client,
                             )
-                            if faithful_ok is not None:
-                                faithfulness_scores.append(1.0 if faithful_ok else 0.0)
-                except LLMOutputError as exc:
-                    generation_errors += 1
-                    logger.warning("Eval question %s failed LLM JSON validation: %s", q.id, exc)
+                    gen_status = "ok"
+                except LLMRateLimitError as exc:
+                    gen_status = "failed"
+                    err_msg = redact_log_message(str(exc))
+                    abstained = None
+                    cite_valid = None
+                    faithful_ok = None
+                    stopped_error = err_msg
+                    stop_run = True
+                    logger.warning("Stopping eval run %s on rate limit at %s: %s", run_id, q.id, err_msg)
+                except (LLMOutputError, LLMError) as exc:
+                    gen_status = "failed"
+                    err_msg = redact_log_message(str(exc))
+                    abstained = None
+                    cite_valid = None
+                    faithful_ok = None
+                    logger.warning("Eval question %s failed without scoring: %s", q.id, err_msg)
 
             retrieved_json = [
                 {
@@ -187,7 +341,8 @@ def run_evaluation(
                 for c in retrieved
             ]
             expected_json = [e.model_dump() for e in q.expected_sources]
-            per_question_rows.append(
+            _upsert_eval_result(
+                conn,
                 (
                     run_id,
                     q.id,
@@ -201,65 +356,61 @@ def run_evaluation(
                     cite_valid,
                     faithful_ok,
                     retrieval_ms,
-                )
+                    gen_status,
+                    err_msg,
+                ),
             )
+            if progress_cb:
+                progress_cb(idx, total_questions, q.id, gen_status)
 
-        recall_avg = mean_or_none(answerable_recalls)
-        mrr_avg = mean_or_none(answerable_rrs)
-        citation_avg = mean_or_none(citation_scores)
-        faithfulness_avg = mean_or_none(faithfulness_scores)
-        abstention_avg = mean_or_none(abstention_scores)
-        avg_latency = round(sum(latencies) / len(latencies), 2) if latencies else 0.0
+            if stop_run:
+                break
 
-        combined_notes = notes or ""
-        if not run_generation or llm_client is None:
-            note_suffix = "Retrieval-only run (generation/faithfulness not executed)."
-            combined_notes = f"{combined_notes} {note_suffix}".strip()
-        elif generation_errors:
-            note_suffix = f"{generation_errors} question(s) skipped generation metrics due to LLMOutputError."
-            combined_notes = f"{combined_notes} {note_suffix}".strip()
+        agg = _recompute_run_aggregates(conn, run_id)
+        unfinished_ids = [q.id for q in dataset.questions if q.id not in agg["done_ids"]]
+        final_status = "completed" if not unfinished_ids and agg["failed_count"] == 0 else "partial"
+
+        combined_notes = (notes or "").strip()
+        if not use_generation:
+            combined_notes = f"{combined_notes} Retrieval-only run (generation/faithfulness not executed).".strip()
+        elif agg["failed_count"] or unfinished_ids:
+            combined_notes = (
+                f"{combined_notes} Partial: {agg['completed_count']}/{total_questions} completed, "
+                f"{len(unfinished_ids)} unfinished."
+            ).strip()
 
         with conn.cursor() as cur:
             cur.execute(
                 """
-                INSERT INTO eval_runs (
-                    id, repo_id, dataset_version, retrieval_mode,
-                    total_questions, answerable_count, unanswerable_count,
-                    recall_at_5, mrr, citation_accuracy, faithfulness_score,
-                    abstention_accuracy, avg_latency_ms, notes
-                )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s);
+                UPDATE eval_runs
+                SET status = %s,
+                    completed_count = %s,
+                    failed_count = %s,
+                    recall_at_5 = %s,
+                    mrr = %s,
+                    citation_accuracy = %s,
+                    faithfulness_score = %s,
+                    abstention_accuracy = %s,
+                    avg_latency_ms = %s,
+                    notes = %s,
+                    error_message = %s
+                WHERE id = %s;
                 """,
                 (
-                    run_id,
-                    repo_id,
-                    dataset.dataset_version,
-                    mode,
-                    len(dataset.questions),
-                    answerable_count,
-                    unanswerable_count,
-                    recall_avg,
-                    mrr_avg,
-                    citation_avg,
-                    faithfulness_avg,
-                    abstention_avg,
-                    avg_latency,
+                    final_status,
+                    agg["completed_count"],
+                    agg["failed_count"],
+                    agg["recall_at_5"],
+                    agg["mrr"],
+                    agg["citation_accuracy"],
+                    agg["faithfulness_score"],
+                    agg["abstention_accuracy"],
+                    agg["avg_latency_ms"],
                     combined_notes or None,
+                    stopped_error,
+                    run_id,
                 ),
             )
-            for row in per_question_rows:
-                cur.execute(
-                    """
-                    INSERT INTO eval_results (
-                        run_id, question_id, question, expected_sources,
-                        retrieved_sources, is_unanswerable, recalled_at_5,
-                        reciprocal_rank, abstained, citation_valid,
-                        faithfulness_ok, latency_ms
-                    )
-                    VALUES (%s, %s, %s, %s::jsonb, %s::jsonb, %s, %s, %s, %s, %s, %s, %s);
-                    """,
-                    row,
-                )
         conn.commit()
 
     return EvalRunSummary(
@@ -267,14 +418,50 @@ def run_evaluation(
         repo_id=repo_id,
         dataset_version=dataset.dataset_version,
         retrieval_mode=mode,
-        total_questions=len(dataset.questions),
+        status=final_status,
+        total_questions=total_questions,
         answerable_count=answerable_count,
         unanswerable_count=unanswerable_count,
-        recall_at_5=recall_avg,
-        mrr=mrr_avg,
-        citation_accuracy=citation_avg,
-        faithfulness_score=faithfulness_avg,
-        abstention_accuracy=abstention_avg,
-        avg_latency_ms=avg_latency,
+        completed_count=agg["completed_count"],
+        failed_count=agg["failed_count"],
+        recall_at_5=agg["recall_at_5"],
+        mrr=agg["mrr"],
+        citation_accuracy=agg["citation_accuracy"],
+        faithfulness_score=agg["faithfulness_score"],
+        abstention_accuracy=agg["abstention_accuracy"],
+        avg_latency_ms=agg["avg_latency_ms"],
+        unfinished_question_ids=unfinished_ids,
         notes=combined_notes or None,
+        error_message=stopped_error,
     )
+
+
+def compare_eval_runs(conn, run_ids_by_mode: dict[str, UUID]) -> dict:
+    """Load persisted eval_results for each run and compare ONLY on shared completed questions."""
+    rows_by_mode: dict[str, list[dict]] = {}
+    with conn.cursor() as cur:
+        for mode, run_id in run_ids_by_mode.items():
+            cur.execute(
+                """
+                SELECT
+                    question_id, is_unanswerable, recalled_at_5, reciprocal_rank,
+                    abstained, citation_valid, faithfulness_ok, generation_status
+                FROM eval_results
+                WHERE run_id = %s;
+                """,
+                (run_id,),
+            )
+            rows_by_mode[mode] = [
+                {
+                    "question_id": str(r[0]),
+                    "is_unanswerable": bool(r[1]),
+                    "recalled_at_5": float(r[2]) if r[2] is not None else None,
+                    "reciprocal_rank": float(r[3]) if r[3] is not None else None,
+                    "abstained": bool(r[4]) if r[4] is not None else None,
+                    "citation_valid": float(r[5]) if r[5] is not None else None,
+                    "faithfulness_ok": bool(r[6]) if r[6] is not None else None,
+                    "generation_status": str(r[7]),
+                }
+                for r in cur.fetchall()
+            ]
+    return summarize_common_questions(rows_by_mode)

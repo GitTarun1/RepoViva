@@ -92,6 +92,7 @@ class EvalRunRequest(BaseModel):
         max_length=300,
     )
     run_generation: bool = False
+    resume_run_id: UUID | None = None
     top_k: int = Field(default=5, ge=1, le=20)
     notes: str | None = Field(default=None, max_length=500)
 
@@ -101,16 +102,21 @@ class EvalRunResponse(BaseModel):
     repo_id: UUID
     dataset_version: str
     retrieval_mode: RetrievalModeLiteral
+    status: str = "completed"
     total_questions: int
     answerable_count: int
     unanswerable_count: int
+    completed_count: int = 0
+    failed_count: int = 0
     recall_at_5: float | None = None
     mrr: float | None = None
     citation_accuracy: float | None = None
     faithfulness_score: float | None = None
     abstention_accuracy: float | None = None
     avg_latency_ms: float
+    unfinished_question_ids: list[str] = Field(default_factory=list)
     notes: str | None = None
+    error_message: str | None = None
     created_at: datetime | None = None
 
 

@@ -390,6 +390,7 @@ def create_app(
             run_generation=body.run_generation,
             top_k=body.top_k,
             notes=body.notes,
+            resume_run_id=body.resume_run_id,
         )
         return EvalRunResponse(**summary.__dict__)
 
@@ -401,9 +402,10 @@ def create_app(
                     """
                     SELECT
                         id, repo_id, dataset_version, retrieval_mode,
-                        total_questions, answerable_count, unanswerable_count,
+                        status, total_questions, answerable_count, unanswerable_count,
+                        completed_count, failed_count,
                         recall_at_5, mrr, citation_accuracy, faithfulness_score,
-                        abstention_accuracy, avg_latency_ms, notes, created_at
+                        abstention_accuracy, avg_latency_ms, notes, error_message, created_at
                     FROM eval_runs
                     WHERE repo_id = %s
                     ORDER BY created_at DESC;
@@ -418,17 +420,21 @@ def create_app(
                 repo_id=r[1],
                 dataset_version=r[2],
                 retrieval_mode=r[3],
-                total_questions=r[4],
-                answerable_count=r[5],
-                unanswerable_count=r[6],
-                recall_at_5=r[7],
-                mrr=r[8],
-                citation_accuracy=r[9],
-                faithfulness_score=r[10],
-                abstention_accuracy=r[11],
-                avg_latency_ms=r[12],
-                notes=r[13],
-                created_at=r[14],
+                status=r[4],
+                total_questions=r[5],
+                answerable_count=r[6],
+                unanswerable_count=r[7],
+                completed_count=r[8],
+                failed_count=r[9],
+                recall_at_5=r[10],
+                mrr=r[11],
+                citation_accuracy=r[12],
+                faithfulness_score=r[13],
+                abstention_accuracy=r[14],
+                avg_latency_ms=r[15],
+                notes=r[16],
+                error_message=r[17],
+                created_at=r[18],
             )
             for r in rows
         ]

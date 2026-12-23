@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 import os
 from pathlib import Path
+import shutil
 
 from fastapi.testclient import TestClient
 import pytest
@@ -50,13 +51,14 @@ class _Dim384KeywordHashEmbedder:
     os.getenv("RUN_DB_TESTS") != "1",
     reason="Set RUN_DB_TESTS=1 with PostgreSQL+pgvector running to execute live DB tests.",
 )
-def test_live_phase2_fts_hybrid_eval_and_phase3_scan_separation():
+def test_live_phase2_fts_hybrid_eval_and_phase3_scan_separation(tmp_path):
     settings = Settings(EMBEDDING_DIM=384, MIN_SIMILARITY_SCORE=0.05)
     run_migrations(settings.database_url)
     pool = create_pool(settings.database_url)
     embedder = _Dim384KeywordHashEmbedder()
 
-    sample_repo_dir = PROJECT_ROOT / "eval_data" / "sample_repo"
+    sample_repo_dir = tmp_path / "sample_repo"
+    shutil.copytree(PROJECT_ROOT / "eval_data" / "sample_repo", sample_repo_dir)
     dataset = load_eval_dataset(PROJECT_ROOT / "eval_data" / "sample_40_questions.json")
 
     @contextmanager
@@ -111,6 +113,82 @@ def test_live_phase2_fts_hybrid_eval_and_phase3_scan_separation():
             # Honest NULLs when generation did not run.
             assert run.faithfulness_score is None
             assert run.citation_accuracy is None
+            assert run.status == "completed"
+            assert run.completed_count == 40
+
+        # 2b. Verify per-question save, rate-limit partial stop (no failed score), and resume.
+        from app.evaluation.dataset import EvalDataset, EvalQuestion, ExpectedSource
+        from app.llm.base import LLMRateLimitError
+
+        mini_ds = EvalDataset(
+            dataset_version="resume-test-v1",
+            questions=[
+                EvalQuestion(
+                    id="r1",
+                    question="How does verify_password protect against timing attacks?",
+                    expected_sources=[ExpectedSource(file_path="auth.py", start_line=20, end_line=23)],
+                ),
+                EvalQuestion(
+                    id="r2",
+                    question="What is DEFAULT_TAX_RATE?",
+                    expected_sources=[ExpectedSource(file_path="billing.py", start_line=1, end_line=5)],
+                ),
+            ],
+        )
+
+        class _RateLimitOnSecondLLM:
+            def __init__(self, fail_on_q2: bool):
+                self.fail_on_q2 = fail_on_q2
+                self.calls = 0
+
+            def generate(self, system_prompt: str, user_prompt: str, json_mode: bool = False) -> LLMResponse:
+                self.calls += 1
+                if "faithfulness" in system_prompt.lower():
+                    return LLMResponse(text='{"faithful": true, "reason": "ok"}', model="fake-groq")
+                if self.fail_on_q2 and "DEFAULT_TAX_RATE" in user_prompt:
+                    raise LLMRateLimitError("daily quota hit", retry_after_seconds=3600)
+                # Extract first chunk id present in prompt.
+                import re
+                m = re.search(r'<untrusted_code_chunk id="(\d+)"', user_prompt)
+                cid = int(m.group(1)) if m else 1
+                return LLMResponse(
+                    text=f'{{"abstained": false, "answer": "Supported.", "cited_chunk_ids": [{cid}]}}',
+                    model="fake-groq",
+                )
+
+        partial_run = run_evaluation(
+            repo_id=repo_id,
+            dataset=mini_ds,
+            mode="keyword",
+            pool=pool,
+            embedder=embedder,
+            settings=settings,
+            llm_client=_RateLimitOnSecondLLM(fail_on_q2=True),
+            run_generation=True,
+        )
+        assert partial_run.status == "partial"
+        assert partial_run.completed_count == 1
+        assert partial_run.failed_count == 1
+        assert partial_run.unfinished_question_ids == ["r2"]
+
+        resume_llm = _RateLimitOnSecondLLM(fail_on_q2=False)
+        resumed_run = run_evaluation(
+            repo_id=repo_id,
+            dataset=mini_ds,
+            mode="keyword",
+            pool=pool,
+            embedder=embedder,
+            settings=settings,
+            llm_client=resume_llm,
+            run_generation=True,
+            resume_run_id=partial_run.run_id,
+        )
+        assert resumed_run.status == "completed"
+        assert resumed_run.completed_count == 2
+        assert resumed_run.failed_count == 0
+        assert resumed_run.unfinished_question_ids == []
+        # r1 was already completed so resume only called LLM for r2 (answer + faithfulness = 2 calls).
+        assert resume_llm.calls == 2
 
         # 3. Verify Phase 3 scan storage keeps facts separate from on-demand LLM explanation.
         def fake_semgrep(**_kwargs):
@@ -173,7 +251,7 @@ def test_live_phase2_fts_hybrid_eval_and_phase3_scan_separation():
         with TestClient(app) as client:
             eval_list = client.get(f"/repos/{repo_id}/eval")
             assert eval_list.status_code == 200
-            assert len(eval_list.json()) == 3
+            assert len(eval_list.json()) == 4
 
             scans_resp = client.get(f"/repos/{repo_id}/scans")
             assert scans_resp.status_code == 200
