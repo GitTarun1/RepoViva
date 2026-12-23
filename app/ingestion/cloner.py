@@ -36,6 +36,39 @@ class ClonedRepo:
     path: Path
     commit_sha: str
     parsed_url: ParsedRepoURL
+    symlink_paths: frozenset[str] = frozenset()
+
+
+def list_git_symlink_paths(repo_path: Path, timeout_seconds: int = 15) -> frozenset[str]:
+    """Return repo-relative POSIX paths recorded as Git symlinks (mode 120000).
+
+    Needed because cloning with core.symlinks=false checks symlinks out as plain text files,
+    so filesystem Path.is_symlink() alone will miss them.
+    """
+    result = subprocess.run(
+        ["git", "-C", str(repo_path), "ls-files", "-s", "-z"],
+        capture_output=True,
+        timeout=timeout_seconds,
+        env=_git_env(),
+        check=False,
+    )
+    if result.returncode != 0:
+        raise CloneError(
+            f"Failed to list git index entries: "
+            f"{redact_log_message(result.stderr.decode('utf-8', errors='replace'))}"
+        )
+
+    symlinks: set[str] = set()
+    for entry in result.stdout.split(b"\x00"):
+        if not entry:
+            continue
+        meta, sep, raw_path = entry.partition(b"\t")
+        if not sep:
+            continue
+        parts = meta.split(b" ")
+        if parts and parts[0] == b"120000":
+            symlinks.add(raw_path.decode("utf-8", errors="surrogateescape").replace("\\", "/"))
+    return frozenset(symlinks)
 
 
 def _safe_rmtree(path: Path) -> None:
@@ -291,10 +324,12 @@ def clone_repository(
         else:
             commit_sha = _read_commit_sha(repo_dir, timeout_seconds=10)
 
+        symlink_paths = list_git_symlink_paths(repo_dir)
         yield ClonedRepo(
             path=repo_dir,
             commit_sha=commit_sha,
             parsed_url=parsed_url,
+            symlink_paths=symlink_paths,
         )
     finally:
         _safe_rmtree(temp_root)

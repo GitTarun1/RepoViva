@@ -239,3 +239,42 @@ def test_checkout_exact_commit_enforces_repo_size_limit(tmp_path):
             settings=tiny_settings,
             protocol_file_allow="always",
         )
+
+
+def test_git_mode_120000_symlinks_are_detected_and_skipped(tmp_path):
+    from app.ingestion.cloner import list_git_symlink_paths
+
+    repo = tmp_path / "sym_repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "config", "user.name", "Test")
+    _git(repo, "config", "core.symlinks", "false")
+
+    (repo / "real.py").write_text("def ok():\n    return 1\n", encoding="utf-8")
+    _git(repo, "add", "real.py")
+
+    # Create a real Git symlink object (mode 120000) without needing OS symlink privileges.
+    blob_sha = subprocess.run(
+        ["git", "hash-object", "-w", "--stdin"],
+        cwd=str(repo),
+        input="/etc/passwd",
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    _git(repo, "update-index", "--add", "--cacheinfo", f"120000,{blob_sha},link_to_secret.py")
+    _git(repo, "commit", "-m", "add symlink")
+    # With core.symlinks=false, checkout writes a regular text file containing "/etc/passwd".
+    _git(repo, "checkout", "--", "link_to_secret.py")
+    assert not (repo / "link_to_secret.py").is_symlink()
+    assert (repo / "link_to_secret.py").read_text(encoding="utf-8") == "/etc/passwd"
+
+    symlinks = list_git_symlink_paths(repo)
+    assert "link_to_secret.py" in symlinks
+    assert "real.py" not in symlinks
+
+    settings = Settings()
+    files, errors, _total = discover_source_files(repo, settings, symlink_paths=symlinks)
+    assert [f.rel_path for f in files] == ["real.py"]
+    assert any(e.file_path == "link_to_secret.py" and e.error_type == "symlink_skipped" for e in errors)
