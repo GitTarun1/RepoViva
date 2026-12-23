@@ -67,6 +67,12 @@ class Settings(BaseSettings):
         le=10,
         alias="HYBRID_CANDIDATE_MULTIPLIER",
     )
+    graph_neighbor_weight: float = Field(
+        default=0.35,
+        gt=0.0,
+        le=1.0,
+        alias="GRAPH_NEIGHBOR_WEIGHT",
+    )
 
     # Phase 3 scanning
     scan_timeout_seconds: int = Field(default=120, gt=0, alias="SCAN_TIMEOUT_SECONDS")
@@ -84,6 +90,11 @@ class Settings(BaseSettings):
         default="scanner_configs/gitleaks.toml",
         alias="GITLEAKS_CONFIG_PATH",
     )
+
+    # Phase 7 rate limiting (in-memory per-IP sliding window, no Redis)
+    rate_limit_enabled: bool = Field(default=True, alias="RATE_LIMIT_ENABLED")
+    rate_limit_requests: int = Field(default=60, ge=1, alias="RATE_LIMIT_REQUESTS")
+    rate_limit_window_seconds: int = Field(default=60, ge=1, alias="RATE_LIMIT_WINDOW_SECONDS")
 
     # UI -> API
     api_base_url: str = Field(default="http://127.0.0.1:8000", alias="API_BASE_URL")

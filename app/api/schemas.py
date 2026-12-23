@@ -5,7 +5,7 @@ from typing import Literal
 from uuid import UUID
 from pydantic import BaseModel, Field
 
-RetrievalModeLiteral = Literal["vector", "keyword", "hybrid"]
+RetrievalModeLiteral = Literal["vector", "keyword", "hybrid", "hybrid_graph"]
 
 
 class HealthResponse(BaseModel):
@@ -228,3 +228,27 @@ class RouteResponse(BaseModel):
     intent: Literal["ask", "scan", "quiz", "unsupported"]
     confidence: float
     scores: dict[str, float] = Field(default_factory=dict)
+
+
+# --- Phase 6: Code Graph ---
+
+
+class CodeEdgeResponse(BaseModel):
+    id: int
+    source_chunk_id: int
+    source_file_path: str
+    source_symbol_name: str | None = None
+    target_symbol: str
+    target_chunk_id: int | None = None
+    target_file_path: str | None = None
+    target_symbol_name: str | None = None
+    edge_kind: Literal["calls", "inherits"]
+    line_number: int
+
+
+class RepoGraphResponse(BaseModel):
+    repo_id: UUID
+    total_edges: int
+    resolved_edges: int
+    unresolved_edges: int
+    edges: list[CodeEdgeResponse] = Field(default_factory=list)

@@ -80,3 +80,23 @@ This file records verified library/model decisions, official sources checked, an
   - `RuleBasedRouter`: accuracy **`0.8125`**, macro-F1 **`0.8150`** (**WINNER — kept in `app/router/service.py`**)
   - `MLRouter` (TF-IDF + LogisticRegression): accuracy **`0.6875`**, macro-F1 **`0.6647`**
 - **Why did the rule-based router win?** With only 16 training examples per class, the open-ended `unsupported` class had recall `0.25` (2/8) in TF-IDF because unseen out-of-domain prompts shared generic words with `ask`/`scan`/`quiz`. Keeping the simpler, more accurate rule router is honest engineering; ML would only overtake rules with significantly more diverse training data or dense embeddings.
+
+## Phase 6 — Code Graph
+
+### 11. PostgreSQL `code_edges` & Graph-Expanded Retrieval
+- **Choice:** Reuse `tree-sitter` (Python & Java) to extract `calls` and `inherits` edges during indexing and store them in PostgreSQL (`migrations/006_code_graph.sql`), resolving targets conservatively (prefer exact/same-file; leave ambiguous cross-file targets `NULL`).
+- **Expansion (`hybrid_graph`):** Start from hybrid RRF seeds (`top_k - 1` when `top_k >= 3`), add 1-hop incoming/outgoing resolved neighbors scored at `parent_score * 0.35`, backfill from hybrid if fewer than `top_k`, and return `top_k` total so comparisons stay apples-to-apples.
+- **Honest measured comparison (`eval_data/sample_repo`, `all-MiniLM-L6-v2`, 40/40 completed, retrieval-only):**
+  - `sample_repo`: 5 files, 28 chunks, 35 edges (5 resolved in-repo).
+  - `vector`: Recall@5 `0.9688`, MRR `0.8724`, avg latency `25.50 ms`
+  - `keyword`: Recall@5 `0.9375`, MRR `0.7552`, avg latency `4.65 ms`
+  - `hybrid`: Recall@5 `0.9688`, MRR `0.8672`, avg latency `28.23 ms`
+  - `hybrid_graph`: Recall@5 `0.9688`, MRR `0.8672`, avg latency `34.92 ms`
+- **Conclusion:** Graph expansion did **not** improve Recall@5 or MRR on this small 5-file repo and added `+6.69 ms` latency. Kept as an optional mode (`hybrid_graph`) and `/graph` explorer rather than replacing `hybrid` as default.
+
+## Phase 7 — Ship
+
+### 12. Rate Limiting, Containerization & CI
+- **Rate Limiter:** Pure-Python thread-safe in-memory sliding window (`app/api/rate_limit.py`, default 60 req/60s per client IP, returns HTTP `429` + `Retry-After`, skips `/health`). Avoids adding Redis for a single-app deployment; trade-off is per-process state (acceptable for single-worker dev/portfolio deployment).
+- **Docker:** Non-root `python:3.13-slim` image with `git` installed (`Dockerfile`) and full `db` + `api` + `ui` stack (`docker-compose.yml`).
+- **CI:** `.github/workflows/ci.yml` runs `compileall`, full `pytest -v` with `pgvector/pgvector:pg17` (`RUN_DB_TESTS=1`), router leakage/benchmark check, `semgrep --validate`, and `gitleaks.toml` validation.
