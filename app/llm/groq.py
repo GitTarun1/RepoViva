@@ -22,7 +22,12 @@ class GroqClient:
         self._timeout = settings.groq_timeout_seconds
         self._http_client = http_client
 
-    def generate(self, system_prompt: str, user_prompt: str) -> LLMResponse:
+    def generate(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        json_mode: bool = False,
+    ) -> LLMResponse:
         if not self._api_key:
             raise LLMConfigError(
                 "GROQ_API_KEY is not set. Add it to your .env file or environment variables."
@@ -43,6 +48,8 @@ class GroqClient:
             "temperature": 0.1,
             "max_completion_tokens": 1024,
         }
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
         if self._reasoning_effort:
             payload["reasoning_effort"] = self._reasoning_effort
 

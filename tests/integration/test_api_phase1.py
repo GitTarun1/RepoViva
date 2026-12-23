@@ -27,7 +27,7 @@ class _FakeEmbedder:
 
 
 class _FakeLLM:
-    def generate(self, system_prompt: str, user_prompt: str) -> LLMResponse:
+    def generate(self, system_prompt: str, user_prompt: str, json_mode: bool = False) -> LLMResponse:
         # Cite chunk id 101 if present in context.
         if 'id="101"' in user_prompt:
             return LLMResponse(
@@ -137,7 +137,7 @@ class _FakePool:
         pass
 
 
-def _make_client():
+def _make_client(llm_client=None):
     repo_id = UUID("11111111-1111-1111-1111-111111111111")
     store = {
         "repos": {
@@ -163,7 +163,7 @@ def _make_client():
         settings=settings,
         pool=_FakePool(store),
         embedder=_FakeEmbedder(),
-        llm_client=_FakeLLM(),
+        llm_client=llm_client or _FakeLLM(),
         run_db_migrations=False,
     )
     return TestClient(app), repo_id, store
@@ -218,6 +218,24 @@ def test_ask_returns_citations_and_masks_question_in_log():
         logged_question = store["query_logs"][0][2]
         assert leaked_secret not in logged_question
         assert "[REDACTED]" in logged_question
+
+
+def test_ask_returns_502_and_logs_when_llm_returns_invalid_json(caplog):
+    class _BrokenLLM:
+        def generate(self, system_prompt: str, user_prompt: str, json_mode: bool = False) -> LLMResponse:
+            return LLMResponse(text="not json at all", model="fake-groq")
+
+    client, repo_id, store = _make_client(llm_client=_BrokenLLM())
+
+    with client, caplog.at_level("WARNING"):
+        resp = client.post(
+            f"/repos/{repo_id}/ask",
+            json={"question": "What does add do?"},
+        )
+    assert resp.status_code == 502
+    assert "invalid JSON" in resp.json()["detail"]
+    assert len(store["query_logs"]) == 0
+    assert any("invalid JSON" in rec.message or "malformed" in rec.message.lower() for rec in caplog.records)
 
 
 @pytest.mark.skipif(

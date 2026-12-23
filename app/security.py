@@ -42,18 +42,39 @@ _AUTH_HEADER_RE = re.compile(
     r"(?i)\b(authorization\s*[:=]\s*['\"]?(?:bearer|basic)\s+)[^\s'\"]+",
 )
 _URL_CREDENTIALS_RE = re.compile(r"(https?://)([^/\s:@]+):([^/\s@]+)@")
-_GENERIC_SECRET_RE = re.compile(
-    r"(?i)\b("
+_SECRET_KEY_NAME = (
+    r"[A-Za-z0-9_]*(?:"
     r"api[_-]?key|secret[_-]?key|client[_-]?secret|private[_-]?key|"
-    r"access[_-]?token|auth[_-]?token|refresh[_-]?token|"
-    r"db[_-]?password|password|passwd|secret"
-    r")(\s*[:=]\s*)(['\"])([^'\"\n]{6,})\3",
+    r"signing[_-]?secret|jwt[_-]?secret|encryption[_-]?key|"
+    r"access[_-]?token|auth[_-]?token|refresh[_-]?token|bearer[_-]?token|id[_-]?token|"
+    r"db[_-]?pass(?:word)?|password|passwd|secret|token"
+    r")[A-Za-z0-9_]*"
 )
+_PLACEHOLDER_VALUE = r"(?:<|\$|your_|changeme|example|placeholder|none|null)"
+
+# Matches code assignments with a quoted string literal ONLY:
+# - Java: static final String JWT_SECRET = "value";
+# - Python annotated: API_KEY: str = "value"
+# - Plain assignments: password = "value"
+# Does NOT match expressions like os.environ[...], bcrypt.hash(raw), or request.headers.get(...).
+_ASSIGNED_SECRET_LITERAL_RE = re.compile(
+    rf"(?i)\b({_SECRET_KEY_NAME})"
+    rf"(\s*(?::\s*[A-Za-z_][A-Za-z0-9_.\[\], |]*?)?\s*=\s*)"
+    rf"(['\"])(?!{_PLACEHOLDER_VALUE})([^'\"\n]{{6,}})\3",
+)
+# Matches JSON/dict entries with quoted key and quoted literal value:
+# - {"password": "value", "client_secret": "value"}
+_QUOTED_KEY_SECRET_LITERAL_RE = re.compile(
+    rf"(?i)(['\"])({_SECRET_KEY_NAME})\1"
+    rf"(\s*:\s*)"
+    rf"(['\"])(?!{_PLACEHOLDER_VALUE})([^'\"\n]{{6,}})\4",
+)
+# Matches strict dotenv-style lines ONLY (ALL_CAPS key, no spaces around '=', no code punctuation).
 _ENV_SECRET_RE = re.compile(
-    r"(?im)^(\s*(?:export\s+)?"
-    r"[A-Z0-9_]*(?:API_KEY|SECRET|PASSWORD|PASSWD|TOKEN|PRIVATE_KEY)[A-Z0-9_]*"
-    r"\s*=\s*)(?!['\"]?(?:<|\$|your_|changeme|example|placeholder|none|null)['\"]?\s*$)"
-    r"([^\s#]{6,})",
+    r"(?m)^([ \t]*(?:export[ \t]+)?"
+    r"[A-Z][A-Z0-9_]*(?:API_KEY|SECRET|PASSWORD|PASSWD|TOKEN|PRIVATE_KEY)[A-Z0-9_]*=)"
+    r"(?!['\"]?(?:<|\$|your_|changeme|example|placeholder|none|null))"
+    r"([^\s#()\[\]{}]{6,})[ \t]*$",
 )
 
 REDACTED = "[REDACTED]"
@@ -220,7 +241,8 @@ def mask_secrets(text: str) -> str:
         masked = pattern.sub(REDACTED, masked)
     masked = _AUTH_HEADER_RE.sub(rf"\1{REDACTED}", masked)
     masked = _URL_CREDENTIALS_RE.sub(rf"\1\2:{REDACTED}@", masked)
-    masked = _GENERIC_SECRET_RE.sub(rf"\1\2\3{REDACTED}\3", masked)
+    masked = _ASSIGNED_SECRET_LITERAL_RE.sub(rf"\1\2\3{REDACTED}\3", masked)
+    masked = _QUOTED_KEY_SECRET_LITERAL_RE.sub(rf"\1\2\1\3\4{REDACTED}\4", masked)
     masked = _ENV_SECRET_RE.sub(rf"\1{REDACTED}", masked)
     return masked
 

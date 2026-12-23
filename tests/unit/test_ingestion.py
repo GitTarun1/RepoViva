@@ -57,7 +57,20 @@ def test_clone_repository_uses_safe_flags_and_cleans_temp_on_failure(monkeypatch
         created_dirs.append(Path(d))
         return d
 
-    def failing_run(cmd, env=None, **_kwargs):
+    class _FakeProc:
+        def __init__(self):
+            self.returncode = 128
+
+        def poll(self):
+            return self.returncode
+
+        def kill(self):
+            pass
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+    def failing_popen(cmd, stdout=None, stderr=None, env=None, **_kwargs):
         captured_cmd.extend(cmd)
         if env:
             captured_env.update(env)
@@ -65,10 +78,12 @@ def test_clone_repository_uses_safe_flags_and_cleans_temp_on_failure(monkeypatch
         dest = Path(cmd[-1])
         dest.mkdir(parents=True, exist_ok=True)
         (dest / "partial.txt").write_text("leftover", encoding="utf-8")
-        return subprocess.CompletedProcess(cmd, returncode=128, stdout="", stderr="clone failed")
+        if stderr is not None:
+            stderr.write(b"clone failed")
+        return _FakeProc()
 
     monkeypatch.setattr("app.ingestion.cloner.tempfile.mkdtemp", tracking_mkdtemp)
-    monkeypatch.setattr("app.ingestion.cloner.subprocess.run", failing_run)
+    monkeypatch.setattr("app.ingestion.cloner.subprocess.Popen", failing_popen)
 
     settings = Settings()
     with pytest.raises(CloneError, match="clone failed"):
@@ -82,5 +97,51 @@ def test_clone_repository_uses_safe_flags_and_cleans_temp_on_failure(monkeypatch
     assert "protocol.file.allow=never" in captured_cmd
     assert captured_env["GIT_LFS_SKIP_SMUDGE"] == "1"
     assert captured_env["GIT_TERMINAL_PROMPT"] == "0"
+    assert len(created_dirs) == 1
+    assert not created_dirs[0].exists()
+
+
+def test_clone_repository_aborts_during_clone_when_repo_exceeds_max_bytes(monkeypatch):
+    import sys
+
+    created_dirs: list[Path] = []
+    orig_mkdtemp = __import__("tempfile").mkdtemp
+    orig_popen = subprocess.Popen
+    killed = {"flag": False}
+
+    def tracking_mkdtemp(prefix="repoviva_"):
+        d = orig_mkdtemp(prefix=prefix)
+        created_dirs.append(Path(d))
+        return d
+
+    def fake_popen(cmd, stdout=None, stderr=None, env=None, **_kwargs):
+        dest = Path(cmd[-1])
+        # Real child process that writes > max_repo_bytes slowly (stays alive long enough to kill).
+        script = (
+            "import pathlib, time; "
+            f"d = pathlib.Path({str(dest)!r}); "
+            "d.mkdir(parents=True, exist_ok=True); "
+            "(d / 'pack.bin').write_bytes(b'x' * 5000); "
+            "time.sleep(10)"
+        )
+        proc = orig_popen([sys.executable, "-c", script], stdout=stdout, stderr=stderr, env=env)
+        orig_kill = proc.kill
+
+        def tracked_kill():
+            killed["flag"] = True
+            return orig_kill()
+
+        proc.kill = tracked_kill
+        return proc
+
+    monkeypatch.setattr("app.ingestion.cloner.tempfile.mkdtemp", tracking_mkdtemp)
+    monkeypatch.setattr("app.ingestion.cloner.subprocess.Popen", fake_popen)
+
+    settings = Settings(MAX_REPO_BYTES=1000, CLONE_TIMEOUT_SECONDS=15)
+    with pytest.raises(RepoLimitError, match="max_repo_bytes"):
+        with clone_repository("https://github.com/owner/huge-repo", settings, verify_remote=False):
+            pass
+
+    assert killed["flag"] is True
     assert len(created_dirs) == 1
     assert not created_dirs[0].exists()

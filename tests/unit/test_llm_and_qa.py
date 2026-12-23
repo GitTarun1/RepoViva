@@ -5,7 +5,7 @@ import httpx
 import pytest
 
 from app.config import Settings
-from app.llm.base import LLMConfigError, LLMError, LLMResponse
+from app.llm.base import LLMConfigError, LLMError, LLMOutputError, LLMResponse
 from app.llm.groq import GroqClient
 from app.llm.qa import ABSTENTION_ANSWER, answer_question
 from app.retrieval.vector import RetrievedChunk
@@ -14,10 +14,10 @@ from app.retrieval.vector import RetrievedChunk
 class FakeLLM:
     def __init__(self, reply_text: str):
         self.reply_text = reply_text
-        self.calls: list[tuple[str, str]] = []
+        self.calls: list[tuple[str, str, bool]] = []
 
-    def generate(self, system_prompt: str, user_prompt: str) -> LLMResponse:
-        self.calls.append((system_prompt, user_prompt))
+    def generate(self, system_prompt: str, user_prompt: str, json_mode: bool = False) -> LLMResponse:
+        self.calls.append((system_prompt, user_prompt, json_mode))
         return LLMResponse(
             text=self.reply_text,
             model="fake-model",
@@ -111,9 +111,10 @@ def test_answer_question_returns_verified_citation_and_delimiters():
     assert len(result.citations) == 1
     assert result.citations[0].chunk_id == 42
     assert result.citations[0].commit_sha == "a" * 40
-    # Verify untrusted data delimiter is present in prompt.
-    _, user_prompt = llm.calls[0]
+    # Verify untrusted data delimiter and json_mode request.
+    _, user_prompt, json_mode = llm.calls[0]
     assert '<untrusted_code_chunk id="42"' in user_prompt
+    assert json_mode is True
 
 
 def test_answer_question_forces_abstention_when_citations_are_fabricated():
@@ -126,11 +127,45 @@ def test_answer_question_forces_abstention_when_citations_are_fabricated():
     assert result.citations == []
 
 
-def test_answer_question_forces_abstention_on_malformed_json():
+def test_groq_client_sends_json_object_response_format_when_json_mode():
+    captured_body = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured_body.update(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(
+            200,
+            json={
+                "model": "openai/gpt-oss-20b",
+                "choices": [{"message": {"content": '{"abstained": true, "answer": "I don\'t know.", "cited_chunk_ids": []}'}}],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 5},
+            },
+        )
+
+    settings = Settings(GROQ_API_KEY="gsk_testkey12345678901234", GROQ_MODEL="openai/gpt-oss-20b")
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+        groq = GroqClient(settings, http_client=http_client)
+        groq.generate("Return valid JSON.", "question", json_mode=True)
+
+    assert captured_body["response_format"] == {"type": "json_object"}
+
+
+def test_answer_question_raises_and_logs_on_malformed_json(caplog):
     chunk = _sample_chunk(chunk_id=7)
     llm = FakeLLM("Sure! The answer is definitely foo.")
-    result = answer_question("Explain foo", [chunk], llm)
 
-    assert result.abstained is True
-    assert result.answer == ABSTENTION_ANSWER
-    assert result.citations == []
+    with caplog.at_level("WARNING"):
+        with pytest.raises(LLMOutputError, match="invalid JSON"):
+            answer_question("Explain foo", [chunk], llm)
+
+    assert any("invalid JSON" in rec.message or "malformed" in rec.message.lower() for rec in caplog.records)
+
+
+def test_answer_question_raises_and_logs_on_empty_output(caplog):
+    chunk = _sample_chunk(chunk_id=7)
+    llm = FakeLLM("   \n  ")
+
+    with caplog.at_level("WARNING"):
+        with pytest.raises(LLMOutputError, match="empty"):
+            answer_question("Explain foo", [chunk], llm)
+
+    assert any("empty" in rec.message.lower() for rec in caplog.records)

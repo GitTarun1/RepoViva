@@ -12,6 +12,11 @@ This file records verified library/model decisions, official sources checked, an
 - **Why `httpx` instead of the `groq` SDK or LangChain?** Fewer dependencies, zero framework magic, and every HTTP request/timeout/error path is easy to read and explain in an interview.
 - **Docs checked:** `https://console.groq.com/docs/models`, `https://console.groq.com/docs/rate-limits`
 
+### 1b. Groq JSON Mode & Output Errors (Phase 1 Bug Fix)
+- **Choice:** Pass `json_mode=True` for Q&A calls so `GroqClient` sets `response_format: {"type": "json_object"}`.
+- **Docs checked:** `https://console.groq.com/docs/structured-outputs` — `openai/gpt-oss-20b` (and `openai/gpt-oss-120b`) support both `{"type": "json_object"}` (guarantees valid JSON object across Groq chat models when prompt mentions JSON) and strict `{"type": "json_schema", "json_schema": {..., "strict": true}}`.
+- **Why `json_object` instead of `json_schema`?** Wider compatibility if `GROQ_MODEL` is swapped to another Groq model (e.g., `qwen/qwen3.8-27b`), paired with Pydantic validation on the response. Empty or malformed LLM output now logs a warning (with masked snippet) and raises `LLMOutputError` (HTTP 502) instead of silently pretending `"I don't know"`.
+
 ### 2. Local Embeddings
 - **Choice:** `sentence-transformers` with `sentence-transformers/all-MiniLM-L6-v2` (384 dimensions).
 - **Why?** Runs 100% locally on CPU, small (~80 MB, ~22.7M parameters), no API key, no repo code leaves the machine during indexing.

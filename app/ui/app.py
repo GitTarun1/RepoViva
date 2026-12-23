@@ -4,6 +4,12 @@ import os
 import httpx
 import streamlit as st
 
+from app.ui.state import (
+    clear_index_message,
+    pop_or_read_index_message,
+    record_index_message,
+)
+
 API_BASE_URL = os.getenv("API_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
 
 
@@ -27,6 +33,10 @@ st.caption("Phase 1: Paste a public GitHub repository URL, index Python/Java cod
 
 with st.sidebar:
     st.header("1. Index Repository")
+    saved_message = pop_or_read_index_message(st.session_state)
+    if saved_message:
+        st.success(saved_message)
+
     repo_url = st.text_input(
         "Public GitHub URL",
         placeholder="https://github.com/owner/repo",
@@ -35,6 +45,7 @@ with st.sidebar:
         if not repo_url.strip():
             st.warning("Enter a public https://github.com/owner/repo URL.")
         else:
+            clear_index_message(st.session_state)
             with st.spinner("Validating, shallow-cloning, masking secrets, chunking, and embedding..."):
                 try:
                     result = _api_post("/repos", {"url": repo_url.strip()})
@@ -43,7 +54,7 @@ with st.sidebar:
                         if result.get("already_indexed")
                         else f"Indexed {result['file_count']} files into {result['chunk_count']} chunks in {result['indexing_duration_ms']} ms."
                     )
-                    st.success(msg)
+                    record_index_message(st.session_state, msg)
                     st.rerun()
                 except Exception as exc:  # noqa: BLE001
                     st.error(str(exc))
