@@ -2,6 +2,7 @@
 
 from contextlib import asynccontextmanager
 import json
+import logging
 import time
 from uuid import UUID
 
@@ -29,6 +30,8 @@ from app.llm.groq import GroqClient
 from app.llm.qa import answer_question
 from app.retrieval.vector import search_similar_chunks
 from app.security import SecurityValidationError, mask_secrets
+
+logger = logging.getLogger(__name__)
 
 
 def create_app(
@@ -254,8 +257,10 @@ def create_app(
                 llm=request.app.state.llm_client,
             )
         except LLMConfigError as exc:
+            logger.warning("LLM config error for repo %s: %s", repo_id, exc)
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         except LLMError as exc:
+            logger.warning("LLM error for repo %s: %s", repo_id, exc)
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
         citation_records = [

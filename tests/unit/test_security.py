@@ -131,6 +131,33 @@ class TestSecretMasking:
         code = "def add(a: int, b: int) -> int:\n    return a + b\n"
         assert mask_secrets(code) == code
 
+    def test_masks_java_constants_annotated_python_and_json_secrets(self):
+        sample = (
+            'static final String JWT_SECRET = "my-super-secret-jwt-value";\n'
+            'public static final String DB_PASSWORD = "javaDbPassword99";\n'
+            'API_KEY: str = "py-annotated-api-key-123";\n'
+            'signing_secret: str = \'py-single-quoted-secret\'\n'
+            '{"password": "jsonPasswordValue42", "client_secret": "jsonClientSecret88"}\n'
+        )
+        masked = mask_secrets(sample)
+        assert "my-super-secret-jwt-value" not in masked
+        assert "javaDbPassword99" not in masked
+        assert "py-annotated-api-key-123" not in masked
+        assert "py-single-quoted-secret" not in masked
+        assert "jsonPasswordValue42" not in masked
+        assert "jsonClientSecret88" not in masked
+        assert masked.count(REDACTED) == 6
+
+    def test_does_not_mask_non_literal_code_expressions(self):
+        code = (
+            'token = request.headers.get("Authorization")\n'
+            'password = bcrypt.hash(raw)\n'
+            'secret_key = os.environ["SECRET_KEY"]\n'
+            'API_KEY = os.getenv("API_KEY")\n'
+            'JWT_SECRET = config.jwt_secret\n'
+        )
+        assert mask_secrets(code) == code
+
 
 def test_is_safe_relative_path(tmp_path):
     root = tmp_path / "repo"

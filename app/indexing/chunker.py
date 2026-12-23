@@ -1,4 +1,4 @@
-"""AST-based code chunking for Python and Java using tree-sitter."""
+"""AST-based code chunking for Python and Java using tree-sitter (with full line coverage)."""
 
 from dataclasses import dataclass
 
@@ -32,6 +32,15 @@ class RawCodeChunk:
     start_line: int
     end_line: int
     content: str
+
+
+@dataclass(frozen=True)
+class _TypeSpan:
+    """Line span of a class/interface/enum/record for attributing uncovered header/field lines."""
+
+    start_line: int
+    end_line: int
+    symbol_name: str
 
 
 def _node_name(node: Node) -> str | None:
@@ -91,18 +100,88 @@ def _slice_lines(lines: list[str], start_line: int, end_line: int) -> str:
     return "\n".join(lines[start_line - 1 : end_line])
 
 
+def _enclosing_type_name(line_no: int, type_spans: list[_TypeSpan]) -> str | None:
+    """Return the innermost class/type name containing line_no, if any."""
+    matches = [span for span in type_spans if span.start_line <= line_no <= span.end_line]
+    if not matches:
+        return None
+    innermost = min(matches, key=lambda s: s.end_line - s.start_line)
+    return innermost.symbol_name
+
+
+def _fill_uncovered_lines(
+    file_path: str,
+    language: str,
+    lines: list[str],
+    chunks: list[RawCodeChunk],
+    type_spans: list[_TypeSpan],
+    max_lines: int,
+) -> list[RawCodeChunk]:
+    """Emit chunks for any non-blank lines not covered by AST symbol chunks."""
+    covered: set[int] = set()
+    for chunk in chunks:
+        covered.update(range(chunk.start_line, chunk.end_line + 1))
+
+    gap_chunks: list[RawCodeChunk] = []
+    total_lines = len(lines)
+    idx = 1
+    while idx <= total_lines:
+        if idx in covered:
+            idx += 1
+            continue
+
+        owner = _enclosing_type_name(idx, type_spans)
+        run_start = idx
+        while idx <= total_lines and idx not in covered and _enclosing_type_name(idx, type_spans) == owner:
+            idx += 1
+        run_end = idx - 1
+
+        # Trim leading/trailing blank lines so gap chunk ranges stay tight.
+        while run_start <= run_end and not lines[run_start - 1].strip():
+            run_start += 1
+        while run_end >= run_start and not lines[run_end - 1].strip():
+            run_end -= 1
+        if run_start > run_end:
+            continue
+
+        symbol_kind = "class" if owner is not None else "module_fallback"
+        gap_chunks.extend(
+            _split_long_chunk(
+                file_path=file_path,
+                language=language,
+                symbol_name=owner,
+                symbol_kind=symbol_kind,
+                start_line=run_start,
+                text=_slice_lines(lines, run_start, run_end),
+                max_lines=max_lines,
+            )
+        )
+
+    combined = chunks + gap_chunks
+    combined.sort(key=lambda c: (c.start_line, c.end_line))
+    return combined
+
+
 def _extract_python_chunks(
     root: Node,
     lines: list[str],
     file_path: str,
     max_lines: int,
-) -> list[RawCodeChunk]:
+) -> tuple[list[RawCodeChunk], list[_TypeSpan]]:
     """Extract Python functions, classes (when method-less), and class methods."""
     chunks: list[RawCodeChunk] = []
+    type_spans: list[_TypeSpan] = []
 
     def _emit_class(class_node: Node, outer_node: Node, prefix: str = "") -> None:
         class_name = _node_name(class_node) or "AnonymousClass"
         qualified_class = f"{prefix}.{class_name}" if prefix else class_name
+        type_spans.append(
+            _TypeSpan(
+                start_line=outer_node.start_point[0] + 1,
+                end_line=outer_node.end_point[0] + 1,
+                symbol_name=qualified_class,
+            )
+        )
         body = class_node.child_by_field_name("body")
         emitted_member = False
 
@@ -178,7 +257,7 @@ def _extract_python_chunks(
         elif target.type == "class_definition":
             _emit_class(target, outer)
 
-    return chunks
+    return chunks, type_spans
 
 
 def _extract_java_chunks(
@@ -186,13 +265,21 @@ def _extract_java_chunks(
     lines: list[str],
     file_path: str,
     max_lines: int,
-) -> list[RawCodeChunk]:
+) -> tuple[list[RawCodeChunk], list[_TypeSpan]]:
     """Extract Java types (when method-less) and methods/constructors."""
     chunks: list[RawCodeChunk] = []
+    type_spans: list[_TypeSpan] = []
 
     def _emit_type(type_node: Node, prefix: str = "") -> None:
         type_name = _node_name(type_node) or "AnonymousType"
         qualified = f"{prefix}.{type_name}" if prefix else type_name
+        type_spans.append(
+            _TypeSpan(
+                start_line=type_node.start_point[0] + 1,
+                end_line=type_node.end_point[0] + 1,
+                symbol_name=qualified,
+            )
+        )
         body = type_node.child_by_field_name("body")
         emitted_member = False
 
@@ -237,7 +324,7 @@ def _extract_java_chunks(
         if child.type in _JAVA_TYPE_NODES:
             _emit_type(child)
 
-    return chunks
+    return chunks, type_spans
 
 
 def chunk_source_code(
@@ -246,7 +333,7 @@ def chunk_source_code(
     source_text: str,
     max_lines: int = 120,
 ) -> list[RawCodeChunk]:
-    """Chunk Python or Java source text by AST symbols with line-window fallback."""
+    """Chunk Python or Java source text by AST symbols while preserving all non-blank lines."""
     if not source_text.strip():
         return []
 
@@ -256,16 +343,16 @@ def chunk_source_code(
     if language == "python":
         parser = Parser(_PY_LANGUAGE)
         tree = parser.parse(source_bytes)
-        chunks = _extract_python_chunks(tree.root_node, lines, file_path, max_lines)
+        chunks, type_spans = _extract_python_chunks(tree.root_node, lines, file_path, max_lines)
     elif language == "java":
         parser = Parser(_JAVA_LANGUAGE)
         tree = parser.parse(source_bytes)
-        chunks = _extract_java_chunks(tree.root_node, lines, file_path, max_lines)
+        chunks, type_spans = _extract_java_chunks(tree.root_node, lines, file_path, max_lines)
     else:
         raise ValueError(f"Unsupported language for chunking: {language!r}")
 
     if chunks:
-        return chunks
+        return _fill_uncovered_lines(file_path, language, lines, chunks, type_spans, max_lines)
 
     # Fallback for script-style files or files with no top-level class/function definitions.
     return _split_long_chunk(

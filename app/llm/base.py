@@ -12,6 +12,10 @@ class LLMConfigError(LLMError):
     """Raised when required LLM configuration (such as API key) is missing."""
 
 
+class LLMOutputError(LLMError):
+    """Raised when the LLM returns empty output or invalid structured JSON."""
+
+
 class LLMResponse(BaseModel):
     """Normalized response returned by every LLMClient implementation."""
 
@@ -30,6 +34,11 @@ class LLMResponse(BaseModel):
 class LLMClient(Protocol):
     """Single small interface hiding the LLM provider from the rest of the app."""
 
-    def generate(self, system_prompt: str, user_prompt: str) -> LLMResponse:
+    def generate(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        json_mode: bool = False,
+    ) -> LLMResponse:
         """Send system and user prompts and return a normalized LLMResponse."""
         ...

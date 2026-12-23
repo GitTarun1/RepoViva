@@ -1,13 +1,16 @@
 """Grounded Q&A prompting, prompt-injection delimiters, and citation verification."""
 
 import json
+import logging
 import re
 import time
 from pydantic import BaseModel, Field
 
-from app.llm.base import LLMClient
+from app.llm.base import LLMClient, LLMOutputError
 from app.retrieval.vector import RetrievedChunk
-from app.security import mask_secrets
+from app.security import mask_secrets, redact_log_message
+
+logger = logging.getLogger(__name__)
 
 ABSTENTION_ANSWER = "I don't know based on the indexed code."
 
@@ -83,14 +86,27 @@ def build_qa_prompts(question: str, chunks: list[RetrievedChunk]) -> tuple[str, 
     return SYSTEM_PROMPT, user_prompt
 
 
-def _parse_llm_json(raw_text: str) -> _RawLLMAnswer | None:
-    """Parse strict JSON (tolerating surrounding markdown fences), returning None on failure."""
+def _parse_llm_json(raw_text: str, model: str | None) -> _RawLLMAnswer:
+    """Parse strict JSON (tolerating surrounding markdown fences); log and raise on failure."""
+    if not raw_text or not raw_text.strip():
+        logger.warning("LLM returned empty output (model=%s).", model)
+        raise LLMOutputError("LLM returned empty output.")
+
     cleaned = _JSON_FENCE_RE.sub("", raw_text.strip()).strip()
     try:
         data = json.loads(cleaned)
         return _RawLLMAnswer.model_validate(data)
-    except Exception:  # noqa: BLE001
-        return None
+    except Exception as exc:  # noqa: BLE001
+        snippet = redact_log_message(cleaned, max_length=200)
+        logger.warning(
+            "LLM returned invalid JSON output (model=%s, error=%s, snippet=%r).",
+            model,
+            type(exc).__name__,
+            snippet,
+        )
+        raise LLMOutputError(
+            f"LLM returned invalid JSON output: {type(exc).__name__}"
+        ) from exc
 
 
 def verify_and_build_citations(
@@ -138,21 +154,14 @@ def answer_question(
 
     system_prompt, user_prompt = build_qa_prompts(question, chunks)
     start = time.monotonic()
-    response = llm.generate(system_prompt=system_prompt, user_prompt=user_prompt)
+    response = llm.generate(
+        system_prompt=system_prompt,
+        user_prompt=user_prompt,
+        json_mode=True,
+    )
     llm_latency_ms = int((time.monotonic() - start) * 1000)
 
-    parsed = _parse_llm_json(response.text)
-    if parsed is None:
-        return AnswerResult(
-            answer=ABSTENTION_ANSWER,
-            abstained=True,
-            citations=[],
-            model=response.model,
-            prompt_tokens=response.prompt_tokens,
-            completion_tokens=response.completion_tokens,
-            total_tokens=response.total_tokens,
-            llm_latency_ms=llm_latency_ms,
-        )
+    parsed = _parse_llm_json(response.text, model=response.model)
 
     verified_citations = verify_and_build_citations(parsed.cited_chunk_ids, chunks)
     # Force abstention if the model claims an answer without any valid supporting citation.

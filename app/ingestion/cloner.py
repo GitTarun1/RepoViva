@@ -1,4 +1,4 @@
-"""Safe shallow Git cloning with strict limits and guaranteed temp cleanup."""
+"""Safe shallow Git cloning with live size limits and guaranteed temp cleanup."""
 
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -9,9 +9,11 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import time
 from typing import Iterator
 
 from app.config import Settings
+from app.ingestion.filters import RepoLimitError
 from app.security import (
     ParsedRepoURL,
     redact_log_message,
@@ -20,6 +22,7 @@ from app.security import (
 )
 
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+_CLONE_POLL_INTERVAL_SECONDS = 0.1
 
 
 class CloneError(RuntimeError):
@@ -45,6 +48,31 @@ def _safe_rmtree(path: Path) -> None:
         func(target_path)
 
     shutil.rmtree(path, onexc=_handle_remove_readonly)
+
+
+def _dir_size_bytes(root: Path) -> int:
+    """Compute total bytes currently written under root (including .git packfiles)."""
+    total = 0
+    for current_dir, _dirnames, filenames in os.walk(root, followlinks=False):
+        current_path = Path(current_dir)
+        for filename in filenames:
+            try:
+                total += (current_path / filename).lstat().st_size
+            except OSError:
+                # Files may be renamed or removed transiently by git during clone.
+                continue
+    return total
+
+
+def _kill_process(proc: subprocess.Popen) -> None:
+    """Stop a running clone subprocess immediately and reap it."""
+    if proc.poll() is not None:
+        return
+    try:
+        proc.kill()
+        proc.wait(timeout=5)
+    except OSError:
+        pass
 
 
 def _git_env() -> dict[str, str]:
@@ -77,13 +105,18 @@ def _read_commit_sha(repo_path: Path, timeout_seconds: int) -> str:
     return sha
 
 
+def _read_temp_output(stream) -> str:
+    stream.seek(0)
+    return stream.read().decode("utf-8", errors="replace")
+
+
 @contextmanager
 def clone_repository(
     raw_url: str,
     settings: Settings,
     verify_remote: bool = True,
 ) -> Iterator[ClonedRepo]:
-    """Validate, shallow-clone without submodules/LFS/symlinks, and always delete temp files."""
+    """Validate, shallow-clone with live size/time limits, and always delete temp files."""
     parsed_url = validate_github_url(raw_url)
     if verify_remote:
         verify_github_repo_no_redirect(parsed_url, timeout_seconds=10.0)
@@ -111,26 +144,46 @@ def clone_repository(
             parsed_url.clone_url,
             str(repo_dir),
         ]
-        try:
-            result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=settings.clone_timeout_seconds,
-                env=_git_env(),
-                check=False,
-            )
-        except subprocess.TimeoutExpired as exc:
-            raise CloneError(
-                f"Clone timed out after {settings.clone_timeout_seconds}s."
-            ) from exc
-        except OSError as exc:
-            raise CloneError(f"Could not execute git clone: {redact_log_message(str(exc))}") from exc
 
-        if result.returncode != 0:
-            raise CloneError(
-                f"git clone failed: {redact_log_message(result.stderr or result.stdout)}"
-            )
+        deadline = time.monotonic() + settings.clone_timeout_seconds
+        with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
+            try:
+                proc = subprocess.Popen(
+                    cmd,
+                    stdout=stdout_file,
+                    stderr=stderr_file,
+                    env=_git_env(),
+                )
+            except OSError as exc:
+                raise CloneError(
+                    f"Could not execute git clone: {redact_log_message(str(exc))}"
+                ) from exc
+
+            while proc.poll() is None:
+                if _dir_size_bytes(temp_root) > settings.max_repo_bytes:
+                    _kill_process(proc)
+                    raise RepoLimitError(
+                        f"Repository exceeded max_repo_bytes limit ({settings.max_repo_bytes} bytes) during clone."
+                    )
+                if time.monotonic() > deadline:
+                    _kill_process(proc)
+                    raise CloneError(
+                        f"Clone timed out after {settings.clone_timeout_seconds}s."
+                    )
+                time.sleep(_CLONE_POLL_INTERVAL_SECONDS)
+
+            # Catch fast clones that crossed the limit between polls.
+            if _dir_size_bytes(temp_root) > settings.max_repo_bytes:
+                raise RepoLimitError(
+                    f"Repository exceeded max_repo_bytes limit ({settings.max_repo_bytes} bytes) during clone."
+                )
+
+            if proc.returncode != 0:
+                stderr_text = _read_temp_output(stderr_file)
+                stdout_text = _read_temp_output(stdout_file)
+                raise CloneError(
+                    f"git clone failed: {redact_log_message(stderr_text or stdout_text)}"
+                )
 
         commit_sha = _read_commit_sha(repo_dir, timeout_seconds=10)
         yield ClonedRepo(
