@@ -135,13 +135,17 @@ def test_generate_quiz_keeps_accepted_rejects_unsupported_and_raises_on_bad_json
     }
 
     class _QuizLLM:
-        def __init__(self, reply: str):
+        def __init__(self, reply: str, checker_reply: str = '{"supported_options": ["A"], "reason": "Matches ValueError."}'):
             self.reply = reply
+            self.checker_reply = checker_reply
+            self.call_count = 0
 
         def generate(self, system_prompt: str, user_prompt: str, json_mode: bool = False) -> LLMResponse:
             assert json_mode is True
             assert "<untrusted_code_chunk" in user_prompt
-            return LLMResponse(text=self.reply, model="fake-groq", prompt_tokens=90, completion_tokens=60)
+            self.call_count += 1
+            text = self.reply if self.call_count == 1 else self.checker_reply
+            return LLMResponse(text=text, model="fake-groq", prompt_tokens=90, completion_tokens=60)
 
     quiz = generate_quiz(
         topic="tax calculation",
@@ -164,3 +168,92 @@ def test_generate_quiz_keeps_accepted_rejects_unsupported_and_raises_on_bad_json
             repo_id=uuid4(),
             commit_sha="e" * 40,
         )
+
+
+def test_blind_checker_rejects_database_question_on_add_function_and_hides_marked_answer():
+    from app.llm.base import LLMError
+    from app.quiz.validator import verify_quiz_answer_support
+
+    add_chunk = RetrievedChunk(
+        chunk_id=55,
+        commit_sha="e" * 40,
+        file_path="math_utils.py",
+        language="python",
+        symbol_name="add",
+        symbol_kind="function",
+        start_line=1,
+        end_line=2,
+        content="def add(a: int, b: int) -> int:\n    return a + b\n",
+        similarity=0.8,
+    )
+    candidate = validate_quiz_question(
+        {
+            "question_text": "Which database does this code use?",
+            "options": {"A": "PostgreSQL", "B": "MongoDB", "C": "MySQL", "D": "SQLite"},
+            "correct_option": "A",
+            "explanation": "It uses PostgreSQL.",
+            "cited_chunk_id": 55,
+            "evidence_quote": "return",
+        },
+        [add_chunk],
+    )
+    # Step 1 passes because "return" is literally in add() (6 chars).
+    assert candidate.validation_status == "accepted"
+
+    seen_prompts: list[str] = []
+
+    class _CheckerLLM:
+        def __init__(self, reply: str | Exception):
+            self.reply = reply
+
+        def generate(self, system_prompt: str, user_prompt: str, json_mode: bool = False) -> LLMResponse:
+            seen_prompts.append(system_prompt + "\n" + user_prompt)
+            assert json_mode is True
+            if isinstance(self.reply, Exception):
+                raise self.reply
+            return LLMResponse(text=self.reply, model="fake-checker")
+
+    # 1. Checker says none supported -> rejected.
+    rejected_none = verify_quiz_answer_support(
+        candidate,
+        add_chunk,
+        _CheckerLLM('{"supported_options": [], "reason": "add() mentions no database."}'),
+    )
+    assert rejected_none.validation_status == "rejected"
+    assert "no option" in (rejected_none.rejection_reason or "").lower() or "none" in (rejected_none.rejection_reason or "").lower()
+    # Prompt MUST be blind: must NOT leak which option was marked correct or the explanation.
+    assert "correct_option" not in seen_prompts[0].lower()
+    assert "It uses PostgreSQL." not in seen_prompts[0]
+    assert "marked correct" not in seen_prompts[0].lower()
+
+    # 2. Checker says multiple options supported -> rejected.
+    rejected_multi = verify_quiz_answer_support(
+        candidate,
+        add_chunk,
+        _CheckerLLM('{"supported_options": ["A", "C"], "reason": "ambiguous"}'),
+    )
+    assert rejected_multi.validation_status == "rejected"
+
+    # 3. Checker says a different option -> rejected.
+    rejected_wrong = verify_quiz_answer_support(
+        candidate,
+        add_chunk,
+        _CheckerLLM('{"supported_options": ["B"], "reason": "disagrees"}'),
+    )
+    assert rejected_wrong.validation_status == "rejected"
+
+    # 4. Checker raises LLMError -> rejected.
+    rejected_err = verify_quiz_answer_support(candidate, add_chunk, _CheckerLLM(LLMError("rate limited")))
+    assert rejected_err.validation_status == "rejected"
+
+    # 5. Checker returns invalid JSON -> rejected.
+    rejected_bad_json = verify_quiz_answer_support(candidate, add_chunk, _CheckerLLM("not json"))
+    assert rejected_bad_json.validation_status == "rejected"
+
+    # 6. Checker returns exact matching single option -> accepted.
+    accepted = verify_quiz_answer_support(
+        candidate,
+        add_chunk,
+        _CheckerLLM('{"supported_options": ["A"], "reason": "exactly A"}'),
+    )
+    assert accepted.validation_status == "accepted"

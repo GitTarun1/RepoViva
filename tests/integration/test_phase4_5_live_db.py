@@ -77,7 +77,17 @@ def test_live_phase4_quiz_and_phase5_router():
                 billing_chunk_id = int(cur.fetchone()[0])
 
         class _QuizLLM:
+            def __init__(self):
+                self.calls = 0
+
             def generate(self, system_prompt: str, user_prompt: str, json_mode: bool = False) -> LLMResponse:
+                self.calls += 1
+                if self.calls > 1:
+                    # Blind support check call for the accepted billing.py question.
+                    return LLMResponse(
+                        text='{"supported_options": ["C"], "reason": "MAX_DISCOUNT_PERCENT is 50.0."}',
+                        model="fake-groq",
+                    )
                 payload = {
                     "questions": [
                         {

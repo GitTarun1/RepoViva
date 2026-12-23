@@ -10,7 +10,11 @@ from pydantic import BaseModel, Field
 from psycopg_pool import ConnectionPool
 
 from app.llm.base import LLMClient, LLMOutputError
-from app.quiz.validator import ValidatedQuizQuestion, validate_quiz_question
+from app.quiz.validator import (
+    ValidatedQuizQuestion,
+    validate_quiz_question,
+    verify_quiz_answer_support,
+)
 from app.retrieval.vector import RetrievedChunk
 from app.security import mask_secrets, redact_log_message
 
@@ -122,7 +126,13 @@ def generate_quiz(
             f"LLM returned invalid JSON output for quiz: {type(exc).__name__}"
         ) from exc
 
-    validated = [validate_quiz_question(item, chunks) for item in payload.questions[:count]]
+    chunks_by_id = {c.chunk_id: c for c in chunks}
+    validated: list[ValidatedQuizQuestion] = []
+    for item in payload.questions[:count]:
+        q = validate_quiz_question(item, chunks)
+        if q.validation_status == "accepted" and q.citation is not None:
+            q = verify_quiz_answer_support(q, chunks_by_id[q.citation.chunk_id], llm)
+        validated.append(q)
     accepted = sum(1 for q in validated if q.validation_status == "accepted")
     rejected = sum(1 for q in validated if q.validation_status == "rejected")
 
