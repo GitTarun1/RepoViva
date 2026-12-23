@@ -1,0 +1,136 @@
+"""Unit tests for GroqClient masking/config and grounded Q&A citation verification."""
+
+import json
+import httpx
+import pytest
+
+from app.config import Settings
+from app.llm.base import LLMConfigError, LLMError, LLMResponse
+from app.llm.groq import GroqClient
+from app.llm.qa import ABSTENTION_ANSWER, answer_question
+from app.retrieval.vector import RetrievedChunk
+
+
+class FakeLLM:
+    def __init__(self, reply_text: str):
+        self.reply_text = reply_text
+        self.calls: list[tuple[str, str]] = []
+
+    def generate(self, system_prompt: str, user_prompt: str) -> LLMResponse:
+        self.calls.append((system_prompt, user_prompt))
+        return LLMResponse(
+            text=self.reply_text,
+            model="fake-model",
+            prompt_tokens=100,
+            completion_tokens=20,
+        )
+
+
+def _sample_chunk(chunk_id: int = 7, content: str = "def ping(): return 'pong'") -> RetrievedChunk:
+    return RetrievedChunk(
+        chunk_id=chunk_id,
+        commit_sha="a" * 40,
+        file_path="app/ping.py",
+        language="python",
+        symbol_name="ping",
+        symbol_kind="function",
+        start_line=1,
+        end_line=1,
+        content=content,
+        similarity=0.82,
+    )
+
+
+def test_groq_client_requires_api_key():
+    client = GroqClient(Settings(GROQ_API_KEY=""))
+    with pytest.raises(LLMConfigError):
+        client.generate("sys", "user")
+
+
+def test_groq_client_uses_env_model_and_masks_outbound_secrets():
+    captured_body = {}
+    fake_secret = "gsk_" + "Z9y8X7w6V5u4T3s2R1q0P9o8"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured_body.update(json.loads(request.content.decode("utf-8")))
+        assert request.url.path == "/openai/v1/chat/completions"
+        return httpx.Response(
+            200,
+            json={
+                "model": "openai/gpt-oss-120b",
+                "choices": [{"message": {"content": "ok"}}],
+                "usage": {"prompt_tokens": 11, "completion_tokens": 3},
+            },
+        )
+
+    settings = Settings(GROQ_API_KEY="gsk_testkey12345678901234", GROQ_MODEL="openai/gpt-oss-120b")
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+        groq = GroqClient(settings, http_client=http_client)
+        resp = groq.generate("system", f"Here is a leak: {fake_secret}")
+
+    assert captured_body["model"] == "openai/gpt-oss-120b"
+    assert fake_secret not in json.dumps(captured_body)
+    assert "[REDACTED]" in json.dumps(captured_body)
+    assert resp.prompt_tokens == 11
+    assert resp.completion_tokens == 3
+    assert resp.total_tokens == 14
+
+
+def test_groq_client_does_not_leak_api_key_on_error():
+    api_key = "gsk_" + "secretkeyvalue1234567890"
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, text=f"Invalid key {api_key}")
+
+    settings = Settings(GROQ_API_KEY=api_key, GROQ_MODEL="openai/gpt-oss-20b")
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+        groq = GroqClient(settings, http_client=http_client)
+        with pytest.raises(LLMError) as exc_info:
+            groq.generate("sys", "user")
+    assert api_key not in str(exc_info.value)
+
+
+def test_answer_question_abstains_without_llm_call_when_no_chunks():
+    llm = FakeLLM('{"abstained": false, "answer": "nope", "cited_chunk_ids": [1]}')
+    result = answer_question("Where is billing?", [], llm)
+    assert result.abstained is True
+    assert result.answer == ABSTENTION_ANSWER
+    assert result.citations == []
+    assert llm.calls == []
+
+
+def test_answer_question_returns_verified_citation_and_delimiters():
+    chunk = _sample_chunk(chunk_id=42)
+    llm = FakeLLM(
+        '```json\n{"abstained": false, "answer": "It returns pong.", "cited_chunk_ids": [42, 999]}\n```'
+    )
+    result = answer_question("What does ping return?", [chunk], llm)
+
+    assert result.abstained is False
+    assert result.answer == "It returns pong."
+    assert len(result.citations) == 1
+    assert result.citations[0].chunk_id == 42
+    assert result.citations[0].commit_sha == "a" * 40
+    # Verify untrusted data delimiter is present in prompt.
+    _, user_prompt = llm.calls[0]
+    assert '<untrusted_code_chunk id="42"' in user_prompt
+
+
+def test_answer_question_forces_abstention_when_citations_are_fabricated():
+    chunk = _sample_chunk(chunk_id=7)
+    llm = FakeLLM('{"abstained": false, "answer": "Made up.", "cited_chunk_ids": [999]}')
+    result = answer_question("Explain auth", [chunk], llm)
+
+    assert result.abstained is True
+    assert result.answer == ABSTENTION_ANSWER
+    assert result.citations == []
+
+
+def test_answer_question_forces_abstention_on_malformed_json():
+    chunk = _sample_chunk(chunk_id=7)
+    llm = FakeLLM("Sure! The answer is definitely foo.")
+    result = answer_question("Explain foo", [chunk], llm)
+
+    assert result.abstained is True
+    assert result.answer == ABSTENTION_ANSWER
+    assert result.citations == []
