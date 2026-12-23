@@ -41,3 +41,42 @@ This file records verified library/model decisions, official sources checked, an
 
 ### 6. Dependency Pinning
 - Exact installed versions tested on Python 3.13.5 are pinned in `requirements.txt` (updated after verifying installation).
+
+## Phase 2 — Evaluate
+
+### 7. PostgreSQL Full-Text Search & RRF Hybrid Fusion
+- **Choice:** Generated `search_tsv` column using `to_tsvector('simple', regexp_replace(..., '[^a-zA-Z0-9]+', ' ', 'g'))` + GIN index (`migrations/002_fts_and_eval.sql`), queried via `to_tsquery('simple', 'term1 | term2 | ...')` and ranked with `ts_rank_cd`.
+- **Why `'simple'` instead of `'english'`?** Code identifiers (`compute_tax`, `OrderService`, `hmac`) get mangled by English stemming; replacing non-alphanumeric punctuation with spaces and using `'simple'` preserves exact identifier tokens.
+- **Hybrid Fusion:** Reciprocal Rank Fusion (`sum(1 / (k + rank))`, default `k=60`) combines vector and keyword ranks without fragile score normalization between cosine similarity (`[-1, 1]`) and `ts_rank_cd` (unbounded positive float).
+- **No fabricated metrics:** When `run_generation=False` (or when no `LLMClient` is run), `citation_accuracy`, `faithfulness_score`, and `abstention_accuracy` are stored as `NULL` rather than fake numbers.
+- **Rate limits, per-question persistence & resumability (Fix 7):** Groq docs (`https://console.groq.com/docs/rate-limits`) confirm HTTP `429` responses include a `retry-after` header in seconds. `GroqClient` retries `429` respecting `retry-after` (or exponential backoff + jitter) up to `GROQ_MAX_RETRIES`, and stops immediately without sleeping if `retry-after > GROQ_MAX_RETRY_WAIT_SECONDS` (raising `LLMRateLimitError`). Long runs execute via `python -m app.evaluation.cli`, commit `eval_results` after every question (`migrations/005_eval_resumability.sql`), never count failed calls in scores, support `--resume-run-id`, and compare modes strictly on questions completed by all three modes (`compare` subcommand).
+
+## Phase 3 — Scan
+
+### 8. Semgrep & Gitleaks (Own Configs Only)
+- **Semgrep flags:** `semgrep scan --config scanner_configs/semgrep_rules.yml --json --metrics=off --disable-nosem --no-git-ignore --quiet <repo_dir>`. Ignores target repo `.semgrep.yml` and inline `# nosem` suppressions.
+- **Semgrep ignore handling (Fix 2):** RepoViva removes all `.semgrepignore` and `.gitleaksignore` files inside the temporary clone only, then writes `scanner_configs/semgrepignore` (containing only `.git/`) at the clone root. Under Semgrepignore v2 docs, a project-root `.semgrepignore` replaces Semgrep's internal default template, so `!` negations aren't needed — and keeping only `.git/` prevents a malicious repo from hiding vulnerabilities in `tests/`, `node_modules/`, or `.venv/`.
+- **Semgrep `extra.lines` on CE (Fix 8):** Semgrep changelog `1.101.0` (2024-12-18) renamed OSS to Semgrep Community Edition (CE) and documented that certain JSON fields require login; confirmed live on `semgrep/semgrep:latest` (`1.189.0`) that `extra.lines` returns `"requires login"`. RepoViva reads `start_line..end_line` directly from the cloned file after checking `is_safe_relative_path()` and masking full-file PEM private key blocks first (preserving line numbers) plus regex masking.
+- **Semgrep rule validation (Fix 1):** `repoviva-py-yaml-unsafe-load` wraps `pattern` and `pattern-not` inside `patterns:`. Verified with `semgrep --validate --metrics=off --config /src/semgrep_rules.yml` (`12 rule(s)`, `0 error(s)`).
+- **Gitleaks flags & defaults (Fixes 2 & 3):** `gitleaks dir <repo_dir> --config scanner_configs/gitleaks.toml --report-format json --report-path <temp_outside_repo> --exit-code 0 --ignore-gitleaks-allow --no-banner --no-color` (modern Gitleaks split `dir` from `git`, so no `--no-git` flag is needed; `--ignore-gitleaks-allow` disables inline `# gitleaks:allow`). `scanner_configs/gitleaks.toml` sets `[extend] useDefault = true` while keeping RepoViva's 8 custom rules (verified live on Gitleaks `v8.30.1`: matched both default `github-pat` and custom `github-token`).
+- **Pinned-commit scan & Git symlinks (Fixes 4 & 9):** `/repos/{id}/scan` fetches and checks out the exact indexed `commit_sha` (enforcing live `max_repo_bytes` and `clone_timeout_seconds` limits via `_run_monitored_git`), failing with `CloneError` if unavailable. `list_git_symlink_paths()` runs `git ls-files -s -z` to catch mode `120000` symlinks that `core.symlinks=false` checks out as plain text files.
+- **Secret redaction:** Reported `Secret` values from Gitleaks are replaced with `[REDACTED]` and then run through `mask_secrets()` before DB storage or LLM explanation calls.
+- **Docs checked:** `https://semgrep.dev/docs/cli-reference`, `https://semgrep.dev/docs/ignoring-files-folders-code`, Semgrep `1.101.0` changelog on GitHub, `https://github.com/gitleaks/gitleaks` (v8.19+ `gitleaks dir`, `--ignore-gitleaks-allow`, `[extend] useDefault = true`).
+- **Scanner runtime:** Verified live via Docker images `semgrep/semgrep:latest` (`1.189.0`) and `ghcr.io/gitleaks/gitleaks:latest` (`v8.30.1`); host `PATH` lacks native binaries, so API runners return `status="unavailable"` when invoked without them installed.
+
+## Phase 4 — Quiz
+
+### 9. Strict Citation Verification for MCQs
+- **Choice:** Every generated question is validated independently with Pydantic (`app/quiz/validator.py`) against exact `A/B/C/D` distinct options, a `cited_chunk_id` that appeared in the retrieved chunks, AND a verbatim `evidence_quote` (normalized whitespace/case) inside that chunk's content.
+- **Why?** An LLM can write plausible-sounding MCQs about code that doesn't exist. Storing rejected questions alongside explicit `rejection_reason` values makes quality auditable instead of silently hiding failures.
+- **Blind second support check (Fix 5):** Passing the verbatim quote check isn't enough (e.g., `"return"` literally appears inside `add()`). `verify_quiz_answer_support()` asks the LLM *blindly* — without showing the marked `correct_option` or explanation — which options the chunk directly supports. A question is accepted **only** if the returned list is exactly `[correct_option]`; any mismatch, ambiguity, empty/invalid JSON, or `LLMError` rejects it.
+
+## Phase 5 — Router
+
+### 10. Rule-Based vs `scikit-learn` TF-IDF + LogisticRegression
+- **Packages:** `scikit-learn==1.10.0` (using `alpha=0.5`, replacing deprecated `C=2.0` in scikit-learn 1.10+).
+- **Datasets:** 64 training examples (`eval_data/router_train.json`) and 32 completely disjoint held-out test examples (`eval_data/router_test.json`, zero overlap verified in code).
+- **Measured held-out test results (`eval_data/router_eval_report.json`):**
+  - `RuleBasedRouter`: accuracy **`0.8125`**, macro-F1 **`0.8150`** (**WINNER — kept in `app/router/service.py`**)
+  - `MLRouter` (TF-IDF + LogisticRegression): accuracy **`0.6875`**, macro-F1 **`0.6647`**
+- **Why did the rule-based router win?** With only 16 training examples per class, the open-ended `unsupported` class had recall `0.25` (2/8) in TF-IDF because unseen out-of-domain prompts shared generic words with `ask`/`scan`/`quiz`. Keeping the simpler, more accurate rule router is honest engineering; ML would only overtake rules with significantly more diverse training data or dense embeddings.

@@ -150,7 +150,11 @@ def index_repository(
         errors: list[FileSkipError] = []
         try:
             _check_deadline(start, settings.index_timeout_seconds)
-            source_files, skip_errors, total_bytes = discover_source_files(cloned.path, settings)
+            source_files, skip_errors, total_bytes = discover_source_files(
+                cloned.path,
+                settings,
+                symlink_paths=cloned.symlink_paths,
+            )
             errors.extend(skip_errors)
 
             masked_chunks = []

@@ -49,12 +49,14 @@ def is_binary_file(path: Path) -> bool:
 def discover_source_files(
     repo_root: Path,
     settings: Settings,
+    symlink_paths: set[str] | frozenset[str] = frozenset(),
 ) -> tuple[list[DiscoveredFile], list[FileSkipError], int]:
     """Walk repo safely and return (source_files, skip_errors, total_working_tree_bytes)."""
     source_files: list[DiscoveredFile] = []
     skip_errors: list[FileSkipError] = []
     total_repo_bytes = 0
     total_source_count = 0
+    normalized_symlinks = {p.replace("\\", "/") for p in symlink_paths}
 
     for current_dir, dirnames, filenames in os.walk(repo_root, topdown=True, followlinks=False):
         current_path = Path(current_dir)
@@ -78,7 +80,7 @@ def discover_source_files(
             file_path = current_path / filename
             rel_path = file_path.relative_to(repo_root).as_posix()
 
-            if file_path.is_symlink() or not is_safe_relative_path(repo_root, file_path):
+            if file_path.is_symlink() or rel_path in normalized_symlinks or not is_safe_relative_path(repo_root, file_path):
                 skip_errors.append(
                     FileSkipError(rel_path, "filter", "symlink_skipped", "Skipped symlink or unsafe path.")
                 )

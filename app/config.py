@@ -29,6 +29,13 @@ class Settings(BaseSettings):
     )
     groq_reasoning_effort: str | None = Field(default=None, alias="GROQ_REASONING_EFFORT")
     groq_timeout_seconds: float = Field(default=30.0, gt=0, alias="GROQ_TIMEOUT_SECONDS")
+    groq_max_retries: int = Field(default=3, ge=0, le=10, alias="GROQ_MAX_RETRIES")
+    groq_max_retry_wait_seconds: float = Field(
+        default=30.0,
+        ge=0,
+        le=300,
+        alias="GROQ_MAX_RETRY_WAIT_SECONDS",
+    )
 
     # Local embeddings
     embedding_model: str = Field(
@@ -52,6 +59,30 @@ class Settings(BaseSettings):
         ge=-1.0,
         le=1.0,
         alias="MIN_SIMILARITY_SCORE",
+    )
+    rrf_k: int = Field(default=60, ge=1, le=500, alias="RRF_K")
+    hybrid_candidate_multiplier: int = Field(
+        default=3,
+        ge=1,
+        le=10,
+        alias="HYBRID_CANDIDATE_MULTIPLIER",
+    )
+
+    # Phase 3 scanning
+    scan_timeout_seconds: int = Field(default=120, gt=0, alias="SCAN_TIMEOUT_SECONDS")
+    semgrep_bin: str = Field(default="semgrep", alias="SEMGREP_BIN")
+    gitleaks_bin: str = Field(default="gitleaks", alias="GITLEAKS_BIN")
+    semgrep_config_path: str = Field(
+        default="scanner_configs/semgrep_rules.yml",
+        alias="SEMGREP_CONFIG_PATH",
+    )
+    semgrep_ignore_path: str = Field(
+        default="scanner_configs/semgrepignore",
+        alias="SEMGREP_IGNORE_PATH",
+    )
+    gitleaks_config_path: str = Field(
+        default="scanner_configs/gitleaks.toml",
+        alias="GITLEAKS_CONFIG_PATH",
     )
 
     # UI -> API

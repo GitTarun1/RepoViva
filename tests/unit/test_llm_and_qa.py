@@ -90,6 +90,52 @@ def test_groq_client_does_not_leak_api_key_on_error():
     assert api_key not in str(exc_info.value)
 
 
+def test_groq_client_retries_429_using_retry_after_and_stops_on_very_long_wait():
+    from app.llm.base import LLMRateLimitError
+
+    attempts = {"count": 0}
+    sleeps: list[float] = []
+
+    def handler_retry_then_ok(_request: httpx.Request) -> httpx.Response:
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            return httpx.Response(429, headers={"retry-after": "2"}, text="rate limit")
+        return httpx.Response(
+            200,
+            json={
+                "model": "openai/gpt-oss-20b",
+                "choices": [{"message": {"content": "ok"}}],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 2},
+            },
+        )
+
+    settings = Settings(
+        GROQ_API_KEY="gsk_testkey12345678901234",
+        GROQ_MODEL="openai/gpt-oss-20b",
+        GROQ_MAX_RETRIES=3,
+        GROQ_MAX_RETRY_WAIT_SECONDS=30,
+    )
+    with httpx.Client(transport=httpx.MockTransport(handler_retry_then_ok)) as http_client:
+        groq = GroqClient(settings, http_client=http_client, sleep_fn=sleeps.append)
+        resp = groq.generate("sys", "user")
+    assert resp.text == "ok"
+    assert attempts["count"] == 2
+    assert sleeps == [2.0]
+
+    # Very long Retry-After (e.g. daily quota exhausted) must raise immediately without sleeping!
+    long_sleeps: list[float] = []
+
+    def handler_long_wait(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, headers={"retry-after": "3600"}, text="daily limit")
+
+    with httpx.Client(transport=httpx.MockTransport(handler_long_wait)) as http_client:
+        groq = GroqClient(settings, http_client=http_client, sleep_fn=long_sleeps.append)
+        with pytest.raises(LLMRateLimitError) as exc_info:
+            groq.generate("sys", "user")
+    assert exc_info.value.retry_after_seconds == 3600.0
+    assert long_sleeps == []
+
+
 def test_answer_question_abstains_without_llm_call_when_no_chunks():
     llm = FakeLLM('{"abstained": false, "answer": "nope", "cited_chunk_ids": [1]}')
     result = answer_question("Where is billing?", [], llm)

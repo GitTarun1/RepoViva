@@ -1,0 +1,96 @@
+# RepoViva-owned Semgrep ruleset (config_version: repoviva-semgrep-v1)
+# Always passed explicitly via --config; target repository configs and # nosem are ignored.
+rules:
+  - id: repoviva-py-eval-exec
+    languages: [python]
+    severity: ERROR
+    message: Use of dynamic eval() or exec() can execute untrusted code.
+    patterns:
+      - pattern-either:
+          - pattern: eval(...)
+          - pattern: exec(...)
+
+  - id: repoviva-py-subprocess-shell-true
+    languages: [python]
+    severity: ERROR
+    message: subprocess called with shell=True may allow command injection.
+    patterns:
+      - pattern-either:
+          - pattern: subprocess.run(..., shell=True, ...)
+          - pattern: subprocess.Popen(..., shell=True, ...)
+          - pattern: subprocess.call(..., shell=True, ...)
+          - pattern: subprocess.check_output(..., shell=True, ...)
+
+  - id: repoviva-py-os-system
+    languages: [python]
+    severity: WARNING
+    message: os.system() executes commands via a shell and risks command injection.
+    pattern: os.system(...)
+
+  - id: repoviva-py-pickle-load
+    languages: [python]
+    severity: ERROR
+    message: Unsafe deserialization with pickle.load()/loads() can execute arbitrary code.
+    patterns:
+      - pattern-either:
+          - pattern: pickle.load(...)
+          - pattern: pickle.loads(...)
+
+  - id: repoviva-py-yaml-unsafe-load
+    languages: [python]
+    severity: WARNING
+    message: yaml.load() without SafeLoader can execute arbitrary Python objects.
+    patterns:
+      - pattern: yaml.load(...)
+      - pattern-not: yaml.load(..., Loader=yaml.SafeLoader, ...)
+
+  - id: repoviva-py-weak-hash
+    languages: [python]
+    severity: WARNING
+    message: MD5 and SHA-1 are weak hash algorithms unsuitable for passwords or signatures.
+    patterns:
+      - pattern-either:
+          - pattern: hashlib.md5(...)
+          - pattern: hashlib.sha1(...)
+
+  - id: repoviva-py-sql-fstring
+    languages: [python]
+    severity: ERROR
+    message: SQL query built with an f-string may be vulnerable to SQL injection.
+    pattern: $CURSOR.execute(f"...", ...)
+
+  - id: repoviva-py-flask-debug-true
+    languages: [python]
+    severity: WARNING
+    message: Running a web app with debug=True can expose interactive tracebacks or code execution.
+    pattern: $APP.run(..., debug=True, ...)
+
+  - id: repoviva-java-runtime-exec
+    languages: [java]
+    severity: ERROR
+    message: Runtime.getRuntime().exec() can allow command injection if inputs are untrusted.
+    pattern: Runtime.getRuntime().exec(...)
+
+  - id: repoviva-java-sql-concat
+    languages: [java]
+    severity: ERROR
+    message: SQL query built with string concatenation may allow SQL injection.
+    patterns:
+      - pattern-either:
+          - pattern: $STMT.executeQuery($A + $B)
+          - pattern: $STMT.executeUpdate($A + $B)
+
+  - id: repoviva-java-weak-hash
+    languages: [java]
+    severity: WARNING
+    message: MD5 and SHA-1 are weak hash algorithms unsuitable for security-sensitive uses.
+    patterns:
+      - pattern-either:
+          - pattern: MessageDigest.getInstance("MD5")
+          - pattern: MessageDigest.getInstance("SHA-1")
+
+  - id: repoviva-java-object-input-stream
+    languages: [java]
+    severity: WARNING
+    message: Java ObjectInputStream.readObject() may allow insecure deserialization attacks.
+    pattern: $OIS.readObject()
