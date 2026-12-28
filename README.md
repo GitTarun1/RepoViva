@@ -79,9 +79,31 @@ Copy `.env.example` to `.env` and fill in:
 
 ---
 
+## Free deployment
+
+Host RepoViva for free on **Streamlit Community Cloud** with a **Neon** PostgreSQL database:
+
+1. Create a free database at https://neon.com and copy the **direct** PostgreSQL connection string (`postgresql://...?sslmode=require`, without `-pooler` in the host).
+2. Sign in to https://share.streamlit.io with GitHub and click **Create app**.
+3. Choose your repository and branch, select **Python 3.13**, and set the main file path to `streamlit_app.py`.
+4. Under **Advanced settings → Secrets**, add:
+   ```toml
+   DATABASE_URL = "postgresql://...neon.tech/neondb?sslmode=require"
+   GROQ_API_KEY = "gsk_your_key_here"
+   ```
+5. Click **Deploy**. On startup, `streamlit_app.py` loads those secrets, starts the FastAPI backend in the background, waits for `/health`, and opens the UI.
+
+Note: Semgrep and Gitleaks are not installed on Streamlit Community Cloud, so the **Security Scan** tab will show them as `unavailable` until they are available in the environment.
+
+---
+
 ## Run Tests
 
+Install dev dependencies first (`requirements-dev.txt` includes `requirements.txt` and `pytest`):
+
 ```powershell
+.\.venv\Scripts\pip.exe install -r requirements-dev.txt
+
 # Unit and mocked API tests
 .\.venv\Scripts\python.exe -m pytest -v
 
