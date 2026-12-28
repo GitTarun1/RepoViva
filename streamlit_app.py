@@ -44,8 +44,8 @@ def _start_api_server() -> dict:
             )
             server = uvicorn.Server(config)
             server.run()
-        except Exception as exc:  # noqa: BLE001
-            state["error"] = str(exc)
+        except (Exception, SystemExit) as exc:  # noqa: BLE001
+            state["error"] = str(exc) or type(exc).__name__
 
     thread = threading.Thread(target=_run, name="repoviva-api", daemon=True)
     state["thread"] = thread
@@ -82,7 +82,10 @@ _load_secrets_into_env()
 server_state = _start_api_server()
 startup_error = _wait_for_health(server_state)
 if startup_error is not None:
+    _start_api_server.clear()
     st.error(f"Could not start RepoViva backend: {startup_error}")
+    if st.button("Retry startup"):
+        st.rerun()
     st.stop()
 
 runpy.run_module("app.ui.app", run_name="__main__")

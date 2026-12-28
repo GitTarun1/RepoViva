@@ -1,6 +1,7 @@
 """Small UI session-state helpers (kept separate from Streamlit widgets for unit testing)."""
 
 from collections.abc import MutableMapping
+import hmac
 
 INDEX_MESSAGE_KEY = "last_index_message"
 
@@ -18,3 +19,10 @@ def clear_index_message(state: MutableMapping) -> None:
 def pop_or_read_index_message(state: MutableMapping) -> str | None:
     """Return the persisted indexing feedback message without erasing it."""
     return state.get(INDEX_MESSAGE_KEY)
+
+
+def is_password_valid(entered: str, expected: str) -> bool:
+    """Constant-time password comparison for the optional UI app password gate."""
+    if not expected:
+        return True
+    return hmac.compare_digest(entered, expected)

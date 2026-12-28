@@ -1,11 +1,11 @@
-"""Pydantic request and response models for Phase 1, 2, and 3 API endpoints."""
+"""Pydantic request and response models for RepoViva API endpoints."""
 
 from datetime import datetime
 from typing import Literal
 from uuid import UUID
 from pydantic import BaseModel, Field
 
-RetrievalModeLiteral = Literal["vector", "keyword", "hybrid", "hybrid_graph"]
+RetrievalModeLiteral = Literal["vector", "keyword", "hybrid"]
 
 
 class HealthResponse(BaseModel):
@@ -81,46 +81,7 @@ class AskResponse(BaseModel):
     model: str | None = None
 
 
-# --- Phase 2: Evaluation ---
-
-
-class EvalRunRequest(BaseModel):
-    retrieval_mode: RetrievalModeLiteral = "hybrid"
-    dataset_path: str = Field(
-        default="eval_data/sample_40_questions.json",
-        min_length=1,
-        max_length=300,
-    )
-    run_generation: bool = False
-    resume_run_id: UUID | None = None
-    top_k: int = Field(default=5, ge=1, le=20)
-    notes: str | None = Field(default=None, max_length=500)
-
-
-class EvalRunResponse(BaseModel):
-    run_id: UUID
-    repo_id: UUID
-    dataset_version: str
-    retrieval_mode: RetrievalModeLiteral
-    status: str = "completed"
-    total_questions: int
-    answerable_count: int
-    unanswerable_count: int
-    completed_count: int = 0
-    failed_count: int = 0
-    recall_at_5: float | None = None
-    mrr: float | None = None
-    citation_accuracy: float | None = None
-    faithfulness_score: float | None = None
-    abstention_accuracy: float | None = None
-    avg_latency_ms: float
-    unfinished_question_ids: list[str] = Field(default_factory=list)
-    notes: str | None = None
-    error_message: str | None = None
-    created_at: datetime | None = None
-
-
-# --- Phase 3: Security Scanning (facts strictly separated from LLM output) ---
+# --- Security Scanning (facts strictly separated from LLM output) ---
 
 
 class FindingFacts(BaseModel):
@@ -214,27 +175,3 @@ class QuizResponse(BaseModel):
     model_name: str | None = None
     questions: list[QuizQuestionResponse] = Field(default_factory=list)
     created_at: datetime | None = None
-
-
-# --- Phase 6: Code Graph ---
-
-
-class CodeEdgeResponse(BaseModel):
-    id: int
-    source_chunk_id: int
-    source_file_path: str
-    source_symbol_name: str | None = None
-    target_symbol: str
-    target_chunk_id: int | None = None
-    target_file_path: str | None = None
-    target_symbol_name: str | None = None
-    edge_kind: Literal["calls", "inherits"]
-    line_number: int
-
-
-class RepoGraphResponse(BaseModel):
-    repo_id: UUID
-    total_edges: int
-    resolved_edges: int
-    unresolved_edges: int
-    edges: list[CodeEdgeResponse] = Field(default_factory=list)

@@ -6,7 +6,7 @@ Paste a public GitHub link (`https://github.com/owner/repo`) and do three things
 2. **Security Scan** — Check the code with **Semgrep** (code bugs) and **Gitleaks** (leaked secrets) using RepoViva's own rules, and click **Explain** on any finding for a plain-language explanation and fix suggestion.
 3. **Quiz** — Generate 1 to 5 multiple-choice questions on any topic in the repo. Every answer is checked against the actual code before it is shown.
 
-Python and Java repositories are supported.
+Python and Java repositories are supported, along with project docs and config files (`README*`, `requirements*.txt`, `pyproject.toml`, `package.json`, `pom.xml`, `build.gradle`, `Dockerfile`, and `docker-compose.yml`) so Ask can answer general questions about purpose, tech stack, setup, and structure. `.env` files are never indexed.
 
 ---
 
@@ -24,11 +24,12 @@ flowchart LR
     API --> SCAN["Semgrep & Gitleaks (RepoViva rules only)"]
 ```
 
-- **No code execution:** RepoViva only reads Python and Java files. It never runs repo code or installs repo dependencies.
+- **No code execution:** RepoViva only reads supported source, doc, and config files (never `.env` files). It never runs repo code or installs repo dependencies.
 - **Secret protection:** Likely secrets are replaced with `[REDACTED]` before storing, logging, or sending text to the LLM.
 - **Repo isolation:** Scanner rules and ignore files inside the target repo are ignored. Scans run on the exact commit that was indexed.
-- **Grounded answers & quizzes:** Citations are checked against the retrieved code on the server. Quiz questions pass both schema/quote checks and a blind second LLM check before appearing in the UI.
-- **Extra backend tools:** Code graph (`code_edges`) and evaluation (`app/evaluation/`) remain available through the API and CLI, even though they are not shown in the UI.
+- **Grounded answers & quizzes:** Citations are checked against the retrieved code, overview docs, and file tree on the server. Quiz answers stay hidden until you pick an option, and questions pass both schema/quote checks and a blind second LLM check before appearing in the UI.
+- **Offline evaluation CLI:** The evaluation runner stays available via `python -m app.evaluation.cli` for measuring retrieval accuracy (there are no `/eval` or `/graph` HTTP endpoints).
+- **Latest versions only:** Re-indexing the same commit rebuilds it; indexing a newer commit deletes older versions of that repo (along with their scans, quizzes, and logs). Security Scan shows only the latest scan's findings for each scanner.
 
 ---
 
@@ -76,6 +77,7 @@ Copy `.env.example` to `.env` and fill in:
 | `GROQ_MODEL` | Groq model ID (default: `openai/gpt-oss-20b`) |
 | `GROQ_REASONING_EFFORT` | Reasoning effort for reasoning models (default: `low`) |
 | `DATABASE_URL` | PostgreSQL connection string |
+| `APP_PASSWORD` | Optional UI password gate (leave empty to disable) |
 
 ---
 
@@ -90,10 +92,14 @@ Host RepoViva for free on **Streamlit Community Cloud** with a **Neon** PostgreS
    ```toml
    DATABASE_URL = "postgresql://...neon.tech/neondb?sslmode=require"
    GROQ_API_KEY = "gsk_your_key_here"
+   # Optional:
+   # APP_PASSWORD = "choose-a-strong-password"
    ```
-5. Click **Deploy**. On startup, `streamlit_app.py` loads those secrets, starts the FastAPI backend in the background, waits for `/health`, and opens the UI.
+5. Click **Deploy**. On startup, `streamlit_app.py` loads those secrets, starts the FastAPI backend in the background, waits for `/health`, and opens the UI. If startup fails, the cached handle is cleared so you can click **Retry startup**.
 
-Note: Semgrep and Gitleaks are not installed on Streamlit Community Cloud, so the **Security Scan** tab will show them as `unavailable` until they are available in the environment.
+Each Streamlit browser session sends its own `X-Session-ID` header over loopback so users don't share one rate-limit bucket.
+
+**Why Security Scan is `unavailable` on Streamlit Community Cloud:** Streamlit Community Cloud does not build from a `Dockerfile`—it only installs `requirements.txt` (`pip`) and `packages.txt` (`apt`). **Gitleaks** is a Go binary (not on PyPI); Debian Trixie only packages `8.16.0` (which predates the `gitleaks dir` command added in `v8.19.0`), and older Debian releases omit it. **Semgrep** is on PyPI, but running it alongside `sentence-transformers` and PyTorch risks hitting Streamlit Community Cloud's memory limit (690 MB–2.7 GB). Use a container host running the included `Dockerfile` (or local Docker Compose) when you need Security Scan.
 
 ---
 

@@ -67,12 +67,6 @@ class Settings(BaseSettings):
         le=10,
         alias="HYBRID_CANDIDATE_MULTIPLIER",
     )
-    graph_neighbor_weight: float = Field(
-        default=0.35,
-        gt=0.0,
-        le=1.0,
-        alias="GRAPH_NEIGHBOR_WEIGHT",
-    )
 
     # Phase 3 scanning
     scan_timeout_seconds: int = Field(default=120, gt=0, alias="SCAN_TIMEOUT_SECONDS")

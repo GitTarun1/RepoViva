@@ -1,12 +1,16 @@
 """Streamlit UI for RepoViva: Ask, Security Scan, and Quiz."""
 
 import os
+from uuid import uuid4
+
 import httpx
 import streamlit as st
+from streamlit.errors import StreamlitSecretNotFoundError
 
 if __package__:
     from app.ui.state import (
         clear_index_message,
+        is_password_valid,
         pop_or_read_index_message,
         record_index_message,
     )
@@ -16,6 +20,7 @@ else:
     # without letting `app.py` shadow the top-level `app/` package.
     from state import (
         clear_index_message,
+        is_password_valid,
         pop_or_read_index_message,
         record_index_message,
     )
@@ -23,8 +28,44 @@ else:
 API_BASE_URL = os.getenv("API_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
 
 
-def _api_get(path: str):
-    response = httpx.get(f"{API_BASE_URL}{path}", timeout=30.0)
+def _get_session_id() -> str:
+    if "repoviva_session_id" not in st.session_state:
+        st.session_state["repoviva_session_id"] = str(uuid4())
+    return str(st.session_state["repoviva_session_id"])
+
+
+def _get_app_password() -> str:
+    env_pw = os.getenv("APP_PASSWORD", "").strip()
+    if env_pw:
+        return env_pw
+    try:
+        secret_pw = st.secrets.get("APP_PASSWORD", "")
+        return str(secret_pw).strip() if secret_pw is not None else ""
+    except (StreamlitSecretNotFoundError, FileNotFoundError):
+        return ""
+
+
+def _require_app_password() -> None:
+    expected = _get_app_password()
+    if not expected or st.session_state.get("repoviva_authenticated"):
+        return
+
+    st.subheader("Sign in to RepoViva")
+    with st.form("app_password_form"):
+        entered = st.text_input("App password", type="password")
+        submitted = st.form_submit_button("Unlock", type="primary")
+    if submitted:
+        if is_password_valid(entered, expected):
+            st.session_state["repoviva_authenticated"] = True
+            st.rerun()
+        else:
+            st.error("Incorrect password.")
+    st.stop()
+
+
+def _api_get(path: str, session_id: str | None = None):
+    headers = {"X-Session-ID": session_id} if session_id else {}
+    response = httpx.get(f"{API_BASE_URL}{path}", headers=headers, timeout=30.0)
     if response.status_code >= 400:
         detail = (
             response.json().get("detail", response.text)
@@ -35,8 +76,19 @@ def _api_get(path: str):
     return response.json()
 
 
-def _api_post(path: str, payload: dict | None = None, timeout: float = 300.0):
-    response = httpx.post(f"{API_BASE_URL}{path}", json=payload or {}, timeout=timeout)
+def _api_post(
+    path: str,
+    payload: dict | None = None,
+    timeout: float = 300.0,
+    session_id: str | None = None,
+):
+    headers = {"X-Session-ID": session_id} if session_id else {}
+    response = httpx.post(
+        f"{API_BASE_URL}{path}",
+        json=payload or {},
+        headers=headers,
+        timeout=timeout,
+    )
     if response.status_code >= 400:
         detail = (
             response.json().get("detail", response.text)
@@ -48,18 +100,18 @@ def _api_post(path: str, payload: dict | None = None, timeout: float = 300.0):
 
 
 @st.cache_data(ttl=60, show_spinner=False)
-def _fetch_repos() -> list[dict]:
-    return _api_get("/repos")
+def _fetch_repos(_session_id: str = "") -> list[dict]:
+    return _api_get("/repos", session_id=_session_id or None)
 
 
 @st.cache_data(ttl=60, show_spinner=False)
-def _fetch_scans(repo_id: str) -> dict:
-    return _api_get(f"/repos/{repo_id}/scans")
+def _fetch_scans(repo_id: str, _session_id: str = "") -> dict:
+    return _api_get(f"/repos/{repo_id}/scans", session_id=_session_id or None)
 
 
 @st.cache_data(ttl=60, show_spinner=False)
-def _fetch_quizzes(repo_id: str) -> list[dict]:
-    return _api_get(f"/repos/{repo_id}/quizzes")
+def _fetch_quizzes(repo_id: str, _session_id: str = "") -> list[dict]:
+    return _api_get(f"/repos/{repo_id}/quizzes", session_id=_session_id or None)
 
 
 def _missing_scanner_message(scanner: str) -> str:
@@ -78,6 +130,8 @@ def _format_source_line(file_path: str, start_line: int, end_line: int) -> str:
 
 st.set_page_config(page_title="RepoViva", layout="wide")
 st.title("RepoViva")
+_require_app_password()
+session_id = _get_session_id()
 
 with st.sidebar:
     st.header("Repository")
@@ -96,13 +150,19 @@ with st.sidebar:
             clear_index_message(st.session_state)
             with st.spinner("Indexing repository..."):
                 try:
-                    result = _api_post("/repos", {"url": repo_url.strip()})
+                    result = _api_post(
+                        "/repos",
+                        {"url": repo_url.strip()},
+                        session_id=session_id,
+                    )
                     msg = (
                         f"{result['owner']}/{result['name']} is already indexed."
                         if result.get("already_indexed")
                         else f"Indexed {result['owner']}/{result['name']}."
                     )
                     _fetch_repos.clear()
+                    _fetch_scans.clear()
+                    _fetch_quizzes.clear()
                     record_index_message(st.session_state, msg)
                     st.rerun()
                 except Exception as exc:  # noqa: BLE001
@@ -111,7 +171,7 @@ with st.sidebar:
 repos: list[dict] = []
 repos_error: str | None = None
 try:
-    repos = _fetch_repos()
+    repos = _fetch_repos(_session_id=session_id)
 except Exception as exc:  # noqa: BLE001
     repos_error = str(exc)
 
@@ -154,6 +214,7 @@ with tab_ask:
                                 "retrieval_mode": "hybrid",
                             },
                             timeout=90.0,
+                            session_id=session_id,
                         )
                         if ans.get("abstained"):
                             st.warning(ans["answer"])
@@ -179,14 +240,18 @@ with tab_scan:
         if st.button("Run security scan"):
             with st.spinner("Scanning repository..."):
                 try:
-                    _api_post(f"/repos/{repo_id}/scan", timeout=300.0)
+                    _api_post(
+                        f"/repos/{repo_id}/scan",
+                        timeout=300.0,
+                        session_id=session_id,
+                    )
                     _fetch_scans.clear()
                     st.success("Security scan finished.")
                 except Exception as exc:  # noqa: BLE001
                     st.error(str(exc))
 
         try:
-            scan_data = _fetch_scans(repo_id)
+            scan_data = _fetch_scans(repo_id, _session_id=session_id)
         except Exception as exc:  # noqa: BLE001
             st.error(str(exc))
             scan_data = None
@@ -232,7 +297,11 @@ with tab_scan:
                             if st.button("Explain", key=f"explain_{f['id']}"):
                                 with st.spinner("Explaining..."):
                                     try:
-                                        _api_post(f"/findings/{f['id']}/explain", timeout=60.0)
+                                        _api_post(
+                                            f"/findings/{f['id']}/explain",
+                                            timeout=60.0,
+                                            session_id=session_id,
+                                        )
                                         _fetch_scans.clear()
                                         st.rerun()
                                     except Exception as exc:  # noqa: BLE001
@@ -256,6 +325,7 @@ with tab_quiz:
                             f"/repos/{repo_id}/quizzes",
                             {"topic": quiz_topic.strip(), "count": quiz_count},
                             timeout=120.0,
+                            session_id=session_id,
                         )
                         _fetch_quizzes.clear()
                         st.success("Quiz ready.")
@@ -263,7 +333,7 @@ with tab_quiz:
                         st.error(str(exc))
 
         try:
-            saved_quizzes = _fetch_quizzes(repo_id)
+            saved_quizzes = _fetch_quizzes(repo_id, _session_id=session_id)
         except Exception as exc:  # noqa: BLE001
             st.error(str(exc))
             saved_quizzes = None
@@ -279,18 +349,35 @@ with tab_quiz:
                 for idx, q in enumerate(accepted, start=1):
                     with st.container(border=True):
                         st.markdown(f"**Q{idx}. {q['question_text']}**")
-                        for key in ("A", "B", "C", "D"):
-                            if key in q.get("options", {}):
-                                st.write(f"- **{key}:** {q['options'][key]}")
-                        st.success(f"Answer: **{q['correct_option']}** — {q['explanation']}")
-                        if q.get("citation"):
-                            cite = q["citation"]
-                            st.caption(
-                                _format_source_line(
-                                    cite["file_path"],
-                                    cite["start_line"],
-                                    cite["end_line"],
+                        options = q.get("options", {})
+                        option_keys = [k for k in ("A", "B", "C", "D") if k in options]
+                        choice = st.radio(
+                            "Choose an option",
+                            options=option_keys,
+                            format_func=lambda k, opts=options: f"{k}: {opts[k]}",
+                            index=None,
+                            key=f"quiz_choice_{qz['quiz_id']}_{q.get('id', idx)}",
+                            label_visibility="collapsed",
+                        )
+                        if choice is not None:
+                            correct = q["correct_option"]
+                            if choice == correct:
+                                st.success(
+                                    f"Correct! Answer: **{correct}** — {q['explanation']}"
                                 )
-                            )
+                            else:
+                                st.error(
+                                    f"Not quite. You chose **{choice}**. "
+                                    f"Correct answer: **{correct}** — {q['explanation']}"
+                                )
+                            if q.get("citation"):
+                                cite = q["citation"]
+                                st.caption(
+                                    _format_source_line(
+                                        cite["file_path"],
+                                        cite["start_line"],
+                                        cite["end_line"],
+                                    )
+                                )
             if not shown_any:
                 st.info("No quiz questions yet. Enter a topic and click **Generate quiz**.")

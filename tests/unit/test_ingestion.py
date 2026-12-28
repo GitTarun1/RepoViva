@@ -10,22 +10,68 @@ from app.ingestion.filters import RepoLimitError, discover_source_files
 
 
 def test_discover_source_files_filters_extensions_binary_and_large_files(tmp_path):
-    settings = Settings(MAX_FILE_BYTES=100, MAX_FILE_COUNT=10, MAX_REPO_BYTES=10_000)
+    settings = Settings(MAX_FILE_BYTES=100, MAX_FILE_COUNT=20, MAX_REPO_BYTES=10_000)
 
     (tmp_path / "main.py").write_text("def hello():\n    return 1\n", encoding="utf-8")
     (tmp_path / "App.java").write_text("class App {}\n", encoding="utf-8")
     (tmp_path / "README.md").write_text("# readme\n", encoding="utf-8")
+    (tmp_path / "requirements.txt").write_text("fastapi==0.168.4\n", encoding="utf-8")
+    (tmp_path / "requirements-dev.txt").write_text("pytest==9.2.0\n", encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text("[project]\nname='demo'\n", encoding="utf-8")
+    (tmp_path / "package.json").write_text('{"name":"demo"}\n', encoding="utf-8")
+    (tmp_path / "pom.xml").write_text("<project/>\n", encoding="utf-8")
+    (tmp_path / "build.gradle").write_text("plugins {}\n", encoding="utf-8")
+    (tmp_path / "Dockerfile").write_text("FROM python:3.13-slim\n", encoding="utf-8")
+    (tmp_path / "docker-compose.yml").write_text("services: {}\n", encoding="utf-8")
+    (tmp_path / ".env").write_text("SECRET=should_never_be_indexed\n", encoding="utf-8")
+    (tmp_path / ".env.local").write_text("SECRET=also_skip\n", encoding="utf-8")
+    (tmp_path / "notes.txt").write_text("plain notes\n", encoding="utf-8")
     (tmp_path / "binary.py").write_bytes(b"print('hi')\x00\x01\x02")
     (tmp_path / "huge.py").write_text("x = 1\n" * 40, encoding="utf-8")
 
     files, errors, total_bytes = discover_source_files(tmp_path, settings)
-    rel_paths = [f.rel_path for f in files]
-    assert rel_paths == ["App.java", "main.py"]
+    by_path = {f.rel_path: f.language for f in files}
+    assert by_path == {
+        "App.java": "java",
+        "Dockerfile": "config",
+        "README.md": "markdown",
+        "build.gradle": "config",
+        "docker-compose.yml": "config",
+        "main.py": "python",
+        "package.json": "config",
+        "pom.xml": "config",
+        "pyproject.toml": "config",
+        "requirements-dev.txt": "config",
+        "requirements.txt": "config",
+    }
+    assert ".env" not in by_path
+    assert ".env.local" not in by_path
+    assert "notes.txt" not in by_path
     assert total_bytes > 0
 
     error_types = {e.file_path: e.error_type for e in errors}
     assert error_types["binary.py"] == "binary_skipped"
     assert error_types["huge.py"] == "file_too_large"
+
+
+def test_build_file_tree_excludes_env_and_truncates(tmp_path):
+    from app.ingestion.filters import build_file_tree
+
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "main.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "README.md").write_text("# hi\n", encoding="utf-8")
+    (tmp_path / ".env").write_text("SECRET=nope\n", encoding="utf-8")
+    (tmp_path / ".env.example").write_text("SECRET=\n", encoding="utf-8")
+    (tmp_path / "extra.py").write_text("y = 2\n", encoding="utf-8")
+
+    full_tree = build_file_tree(tmp_path, symlink_paths={"app/main.py"})
+    assert "README.md" in full_tree
+    assert "extra.py" in full_tree
+    assert ".env" not in full_tree
+    assert "app/main.py" not in full_tree
+
+    short_tree = build_file_tree(tmp_path, max_lines=1)
+    assert "... (2 more files)" in short_tree
 
 
 def test_discover_source_files_enforces_max_file_count(tmp_path):

@@ -218,3 +218,50 @@ def test_answer_question_raises_and_logs_on_empty_output(caplog):
             answer_question("Explain foo", [chunk], llm)
 
     assert any("empty" in rec.message.lower() for rec in caplog.records)
+
+
+def test_answer_question_includes_trimmed_overview_and_citable_file_tree():
+    readme_chunk = RetrievedChunk(
+        chunk_id=10,
+        commit_sha="a" * 40,
+        file_path="README.md",
+        language="markdown",
+        symbol_name="README.md",
+        symbol_kind="document",
+        start_line=1,
+        end_line=2,
+        content="# Demo\nA small API service.\n" + ("x" * 15000),
+        similarity=0.0,
+    )
+    req_chunk = RetrievedChunk(
+        chunk_id=11,
+        commit_sha="a" * 40,
+        file_path="requirements.txt",
+        language="config",
+        symbol_name="requirements.txt",
+        symbol_kind="document",
+        start_line=1,
+        end_line=1,
+        content="fastapi==0.168.4",
+        similarity=0.0,
+    )
+    llm = FakeLLM(
+        '{"abstained": false, "answer": "It is structured with app/main.py.", "cited_chunk_ids": [-1, 10]}'
+    )
+    res = answer_question(
+        question="How is it structured?",
+        chunks=[],
+        llm=llm,
+        overview_chunks=[readme_chunk, req_chunk],
+        file_tree="README.md\napp/main.py\n" + ("dir/file.py\n" * 400),
+        commit_sha="a" * 40,
+    )
+    assert res.abstained is False
+    assert {c.file_path for c in res.citations} == {"PROJECT_TREE", "README.md"}
+
+    _, user_prompt, _ = llm.calls[0]
+    assert 'file="PROJECT_TREE"' in user_prompt
+    assert 'file="README.md"' in user_prompt
+    assert "... [truncated]" in user_prompt
+    # Trimmed README fills budget before req_chunk, keeping prompt bounded.
+    assert len(user_prompt) < 16500

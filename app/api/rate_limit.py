@@ -1,12 +1,16 @@
-"""Simple in-memory per-IP sliding-window rate limiter (no Redis needed)."""
+"""Simple in-memory sliding-window rate limiter (per-IP, or per-session on loopback)."""
 
 from collections import defaultdict, deque
 import math
+import re
 import threading
 import time
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
+
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 
 
 class SlidingWindowRateLimiter:
@@ -42,6 +46,16 @@ def client_ip_from_request(request: Request) -> str:
     if request.client and request.client.host:
         return request.client.host
     return "unknown"
+
+
+def rate_limit_key_from_request(request: Request) -> str:
+    """Scope loopback requests (e.g. Streamlit Cloud) by X-Session-ID; ignore it externally."""
+    ip = client_ip_from_request(request)
+    if ip in _LOOPBACK_HOSTS:
+        session_id = request.headers.get("x-session-id", "").strip()
+        if _SESSION_ID_RE.match(session_id):
+            return f"{ip}:{session_id}"
+    return ip
 
 
 def rate_limit_exceeded_response(retry_after_seconds: int) -> JSONResponse:

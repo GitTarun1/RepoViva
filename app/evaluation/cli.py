@@ -23,7 +23,7 @@ def main() -> None:
 
     run_p = sub.add_parser("run", help="Run one retrieval mode (saves per question, resumable).")
     run_p.add_argument("--repo-id", required=True, type=UUID)
-    run_p.add_argument("--mode", required=True, choices=["vector", "keyword", "hybrid", "hybrid_graph"])
+    run_p.add_argument("--mode", required=True, choices=["vector", "keyword", "hybrid"])
     run_p.add_argument("--dataset", default="eval_data/sample_40_questions.json")
     run_p.add_argument("--run-generation", action="store_true")
     run_p.add_argument("--resume-run-id", type=UUID, default=None)
@@ -33,7 +33,6 @@ def main() -> None:
     cmp_p.add_argument("--vector-run", required=True, type=UUID)
     cmp_p.add_argument("--keyword-run", required=True, type=UUID)
     cmp_p.add_argument("--hybrid-run", required=True, type=UUID)
-    cmp_p.add_argument("--hybrid-graph-run", type=UUID, default=None)
 
     args = parser.parse_args()
     settings = get_settings()
@@ -72,8 +71,6 @@ def main() -> None:
                 "keyword": args.keyword_run,
                 "hybrid": args.hybrid_run,
             }
-            if args.hybrid_graph_run is not None:
-                run_map["hybrid_graph"] = args.hybrid_graph_run
             with pool.connection() as conn:
                 comparison = compare_eval_runs(conn, run_map)
             print(json.dumps(comparison, indent=2))
