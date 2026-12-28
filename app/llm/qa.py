@@ -22,8 +22,10 @@ CRITICAL RULES:
 2. Answer ONLY using facts directly supported by the provided code chunks.
 3. If the provided chunks do not support an answer, abstain: set "abstained": true,
    "answer": "I don't know based on the indexed code.", and "cited_chunk_ids": [].
-4. For every non-abstained answer, cite one or more exact chunk IDs from the context.
-5. Respond ONLY with a valid JSON object matching this exact schema:
+4. For every non-abstained answer, cite one or more exact chunk IDs in "cited_chunk_ids".
+5. Never mention "chunk", "chunks", or chunk IDs inside the "answer" text — refer to
+   files, classes, or functions naturally instead.
+6. Respond ONLY with a valid JSON object matching this exact schema:
    {"abstained": boolean, "answer": string, "cited_chunk_ids": [integer]}
 """
 

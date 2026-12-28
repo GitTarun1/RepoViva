@@ -71,15 +71,8 @@ This file records verified library/model decisions, official sources checked, an
 - **Why?** An LLM can write plausible-sounding MCQs about code that doesn't exist. Storing rejected questions alongside explicit `rejection_reason` values makes quality auditable instead of silently hiding failures.
 - **Blind second support check (Fix 5):** Passing the verbatim quote check isn't enough (e.g., `"return"` literally appears inside `add()`). `verify_quiz_answer_support()` asks the LLM *blindly* — without showing the marked `correct_option` or explanation — which options the chunk directly supports. A question is accepted **only** if the returned list is exactly `[correct_option]`; any mismatch, ambiguity, empty/invalid JSON, or `LLMError` rejects it.
 
-## Phase 5 — Router
-
-### 10. Rule-Based vs `scikit-learn` TF-IDF + LogisticRegression
-- **Packages:** `scikit-learn==1.10.0` (using `alpha=0.5`, replacing deprecated `C=2.0` in scikit-learn 1.10+).
-- **Datasets:** 64 training examples (`eval_data/router_train.json`) and 32 completely disjoint held-out test examples (`eval_data/router_test.json`, zero overlap verified in code).
-- **Measured held-out test results (`eval_data/router_eval_report.json`):**
-  - `RuleBasedRouter`: accuracy **`0.8125`**, macro-F1 **`0.8150`** (**WINNER — kept in `app/router/service.py`**)
-  - `MLRouter` (TF-IDF + LogisticRegression): accuracy **`0.6875`**, macro-F1 **`0.6647`**
-- **Why did the rule-based router win?** With only 16 training examples per class, the open-ended `unsupported` class had recall `0.25` (2/8) in TF-IDF because unseen out-of-domain prompts shared generic words with `ask`/`scan`/`quiz`. Keeping the simpler, more accurate rule router is honest engineering; ML would only overtake rules with significantly more diverse training data or dense embeddings.
+- **Why `scikit-learn==1.10.0` stays in `requirements.txt`:** The Phase 5 query router was removed when simplifying RepoViva to Ask, Security Scan, and Quiz, but `pip show scikit-learn` confirms it is required directly by `sentence-transformers`.
+- **UI simplification:** `app/ui/app.py` exposes only Ask (always hybrid search), Security Scan, and Quiz (1–5 questions, accepted only), caching `GET` calls with `@st.cache_data(ttl=60)` to avoid unnecessary rate-limit pressure. Code graph and evaluation remain available via the backend API and CLI.
 
 ## Phase 6 — Code Graph
 
@@ -99,4 +92,4 @@ This file records verified library/model decisions, official sources checked, an
 ### 12. Rate Limiting, Containerization & CI
 - **Rate Limiter:** Pure-Python thread-safe in-memory sliding window (`app/api/rate_limit.py`, default 60 req/60s per client IP, returns HTTP `429` + `Retry-After`, skips `/health`). Avoids adding Redis for a single-app deployment; trade-off is per-process state (acceptable for single-worker dev/portfolio deployment).
 - **Docker:** Non-root `python:3.13-slim` image with `git` installed (`Dockerfile`) and full `db` + `api` + `ui` stack (`docker-compose.yml`).
-- **CI:** `.github/workflows/ci.yml` runs `compileall`, full `pytest -v` with `pgvector/pgvector:pg17` (`RUN_DB_TESTS=1`), router leakage/benchmark check, `semgrep --validate`, and `gitleaks.toml` validation.
+- **CI:** `.github/workflows/ci.yml` runs `compileall`, full `pytest -v` with `pgvector/pgvector:pg17` (`RUN_DB_TESTS=1`), `semgrep --validate`, and `gitleaks.toml` validation.

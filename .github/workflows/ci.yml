@@ -48,9 +48,6 @@ jobs:
       - name: Run unit and PostgreSQL integration tests
         run: pytest -v
 
-      - name: Verify router benchmark (no train/test leakage)
-        run: python -m app.router.evaluate
-
   validate-scanners:
     runs-on: ubuntu-latest
 

@@ -1,4 +1,4 @@
-"""Live PostgreSQL integration tests for Phase 4 (Quiz) and Phase 5 (Router)."""
+"""Live PostgreSQL integration tests for Quiz generation and citation validation."""
 
 from contextlib import contextmanager
 import json
@@ -41,7 +41,7 @@ class _Dim384Embedder:
     os.getenv("RUN_DB_TESTS") != "1",
     reason="Set RUN_DB_TESTS=1 with PostgreSQL+pgvector running to execute live DB tests.",
 )
-def test_live_phase4_quiz_and_phase5_router():
+def test_live_quiz_generation_and_validation():
     settings = Settings(EMBEDDING_DIM=384, MIN_SIMILARITY_SCORE=0.0)
     run_migrations(settings.database_url)
     pool = create_pool(settings.database_url)
@@ -59,7 +59,7 @@ def test_live_phase4_quiz_and_phase5_router():
     repo_id = None
     try:
         summary = index_repository(
-            raw_url="https://github.com/repoviva-test/quiz-router-sample",
+            raw_url="https://github.com/repoviva-test/quiz-sample",
             settings=settings,
             pool=pool,
             embedder=embedder,
@@ -138,14 +138,6 @@ def test_live_phase4_quiz_and_phase5_router():
             listed = client.get(f"/repos/{repo_id}/quizzes")
             assert listed.status_code == 200
             assert len(listed.json()) == 1
-
-            routed = client.post(
-                f"/repos/{repo_id}/route",
-                json={"message": "Run semgrep to find leaked secrets"},
-            )
-            assert routed.status_code == 200
-            assert routed.json()["intent"] == "scan"
-            assert routed.json()["method"] == "rule"
     finally:
         if repo_id is not None:
             with pool.connection() as conn:

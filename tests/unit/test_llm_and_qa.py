@@ -69,6 +69,7 @@ def test_groq_client_uses_env_model_and_masks_outbound_secrets():
         resp = groq.generate("system", f"Here is a leak: {fake_secret}")
 
     assert captured_body["model"] == "openai/gpt-oss-120b"
+    assert captured_body["max_completion_tokens"] == 3000
     assert fake_secret not in json.dumps(captured_body)
     assert "[REDACTED]" in json.dumps(captured_body)
     assert resp.prompt_tokens == 11
@@ -157,9 +158,11 @@ def test_answer_question_returns_verified_citation_and_delimiters():
     assert len(result.citations) == 1
     assert result.citations[0].chunk_id == 42
     assert result.citations[0].commit_sha == "a" * 40
-    # Verify untrusted data delimiter and json_mode request.
-    _, user_prompt, json_mode = llm.calls[0]
+    # Verify untrusted data delimiter, json_mode request, and no-chunk-mention rule.
+    system_prompt, user_prompt, json_mode = llm.calls[0]
     assert '<untrusted_code_chunk id="42"' in user_prompt
+    assert "never mention" in system_prompt.lower()
+    assert "chunk" in system_prompt.lower()
     assert json_mode is True
 
 

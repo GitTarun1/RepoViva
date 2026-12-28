@@ -35,8 +35,6 @@ from app.api.schemas import (
     RepoGraphResponse,
     RepoScansResponse,
     RepoSummaryResponse,
-    RouteRequest,
-    RouteResponse,
     SecurityFindingResponse,
     SecurityScanResponse,
 )
@@ -53,7 +51,6 @@ from app.llm.groq import GroqClient
 from app.llm.qa import answer_question
 from app.quiz.generator import generate_quiz, save_quiz
 from app.retrieval.service import retrieve_chunks
-from app.router.service import route_message
 from app.scan.explainer import explain_finding
 from app.scan.service import scan_repository
 from app.security import SecurityValidationError, is_safe_relative_path, mask_secrets
@@ -112,7 +109,7 @@ def create_app(
 
     app = FastAPI(
         title="RepoViva API",
-        description="Phases 1-7: Ask, Evaluate, Scan, Quiz, Router, Code Graph, and Ship.",
+        description="Ask questions about a public GitHub repository, scan it for security issues, and take quizzes.",
         version="1.0.0",
         lifespan=lifespan,
     )
@@ -783,25 +780,6 @@ def create_app(
                         )
                     )
         return quizzes
-
-    # --- Phase 5: Query Router endpoint ---
-
-    @app.post("/repos/{repo_id}/route", response_model=RouteResponse)
-    def route_repo_message(repo_id: UUID, body: RouteRequest, request: Request) -> RouteResponse:
-        with request.app.state.pool.connection() as conn:
-            with conn.cursor() as cur:
-                cur.execute("SELECT 1 FROM repositories WHERE id = %s;", (repo_id,))
-                if cur.fetchone() is None:
-                    raise HTTPException(status_code=404, detail="Repository not found.")
-
-        safe_message = mask_secrets(body.message.strip())
-        decision = route_message(safe_message)
-        return RouteResponse(
-            method=decision.method,
-            intent=decision.intent,
-            confidence=decision.confidence,
-            scores=decision.scores,
-        )
 
     # --- Phase 6: Code Graph endpoint ---
 

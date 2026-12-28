@@ -64,7 +64,7 @@ class GroqClient:
                 {"role": "user", "content": safe_user},
             ],
             "temperature": 0.1,
-            "max_completion_tokens": 1024,
+            "max_completion_tokens": 3000,
         }
         if json_mode:
             payload["response_format"] = {"type": "json_object"}

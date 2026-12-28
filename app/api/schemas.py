@@ -216,20 +216,6 @@ class QuizResponse(BaseModel):
     created_at: datetime | None = None
 
 
-# --- Phase 5: Router ---
-
-
-class RouteRequest(BaseModel):
-    message: str = Field(..., min_length=1, max_length=2000)
-
-
-class RouteResponse(BaseModel):
-    method: Literal["rule", "ml"]
-    intent: Literal["ask", "scan", "quiz", "unsupported"]
-    confidence: float
-    scores: dict[str, float] = Field(default_factory=dict)
-
-
 # --- Phase 6: Code Graph ---
 
 
