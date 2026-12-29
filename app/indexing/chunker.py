@@ -28,7 +28,7 @@ class RawCodeChunk:
     file_path: str
     language: str
     symbol_name: str | None
-    symbol_kind: str  # 'class' | 'function' | 'method' | 'module_fallback'
+    symbol_kind: str  # 'class' | 'function' | 'method' | 'module_fallback' | 'document'
     start_line: int
     end_line: int
     content: str
@@ -333,9 +333,20 @@ def chunk_source_code(
     source_text: str,
     max_lines: int = 120,
 ) -> list[RawCodeChunk]:
-    """Chunk Python or Java source text by AST symbols while preserving all non-blank lines."""
+    """Chunk Python/Java source by AST or docs/configs by line windows, preserving exact line numbers."""
     if not source_text.strip():
         return []
+
+    if language in ("markdown", "config"):
+        return _split_long_chunk(
+            file_path=file_path,
+            language=language,
+            symbol_name=file_path,
+            symbol_kind="document",
+            start_line=1,
+            text=source_text,
+            max_lines=max_lines,
+        )
 
     lines = source_text.splitlines()
     source_bytes = source_text.encode("utf-8", errors="replace")

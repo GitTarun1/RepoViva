@@ -69,6 +69,7 @@ def test_groq_client_uses_env_model_and_masks_outbound_secrets():
         resp = groq.generate("system", f"Here is a leak: {fake_secret}")
 
     assert captured_body["model"] == "openai/gpt-oss-120b"
+    assert captured_body["max_completion_tokens"] == 3000
     assert fake_secret not in json.dumps(captured_body)
     assert "[REDACTED]" in json.dumps(captured_body)
     assert resp.prompt_tokens == 11
@@ -157,9 +158,11 @@ def test_answer_question_returns_verified_citation_and_delimiters():
     assert len(result.citations) == 1
     assert result.citations[0].chunk_id == 42
     assert result.citations[0].commit_sha == "a" * 40
-    # Verify untrusted data delimiter and json_mode request.
-    _, user_prompt, json_mode = llm.calls[0]
+    # Verify untrusted data delimiter, json_mode request, and no-chunk-mention rule.
+    system_prompt, user_prompt, json_mode = llm.calls[0]
     assert '<untrusted_code_chunk id="42"' in user_prompt
+    assert "never mention" in system_prompt.lower()
+    assert "chunk" in system_prompt.lower()
     assert json_mode is True
 
 
@@ -215,3 +218,50 @@ def test_answer_question_raises_and_logs_on_empty_output(caplog):
             answer_question("Explain foo", [chunk], llm)
 
     assert any("empty" in rec.message.lower() for rec in caplog.records)
+
+
+def test_answer_question_includes_trimmed_overview_and_citable_file_tree():
+    readme_chunk = RetrievedChunk(
+        chunk_id=10,
+        commit_sha="a" * 40,
+        file_path="README.md",
+        language="markdown",
+        symbol_name="README.md",
+        symbol_kind="document",
+        start_line=1,
+        end_line=2,
+        content="# Demo\nA small API service.\n" + ("x" * 15000),
+        similarity=0.0,
+    )
+    req_chunk = RetrievedChunk(
+        chunk_id=11,
+        commit_sha="a" * 40,
+        file_path="requirements.txt",
+        language="config",
+        symbol_name="requirements.txt",
+        symbol_kind="document",
+        start_line=1,
+        end_line=1,
+        content="fastapi==0.168.4",
+        similarity=0.0,
+    )
+    llm = FakeLLM(
+        '{"abstained": false, "answer": "It is structured with app/main.py.", "cited_chunk_ids": [-1, 10]}'
+    )
+    res = answer_question(
+        question="How is it structured?",
+        chunks=[],
+        llm=llm,
+        overview_chunks=[readme_chunk, req_chunk],
+        file_tree="README.md\napp/main.py\n" + ("dir/file.py\n" * 400),
+        commit_sha="a" * 40,
+    )
+    assert res.abstained is False
+    assert {c.file_path for c in res.citations} == {"PROJECT_TREE", "README.md"}
+
+    _, user_prompt, _ = llm.calls[0]
+    assert 'file="PROJECT_TREE"' in user_prompt
+    assert 'file="README.md"' in user_prompt
+    assert "... [truncated]" in user_prompt
+    # Trimmed README fills budget before req_chunk, keeping prompt bounded.
+    assert len(user_prompt) < 16500

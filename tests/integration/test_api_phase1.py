@@ -59,15 +59,17 @@ class _FakeCursor:
         s = " ".join(sql.split()).lower()
         if s == "select 1;":
             self._last = [(1,)]
-        elif s.startswith("select commit_sha, status from repositories where id ="):
+        elif s.startswith("select commit_sha, status, file_tree from repositories where id ="):
             repo = self.store["repos"].get(params[0])
-            self._last = [(repo["commit_sha"], repo["status"])] if repo else []
+            self._last = [(repo["commit_sha"], repo["status"], repo.get("file_tree", ""))] if repo else []
         elif s.startswith("select id, url, owner, name, commit_sha, status"):
             repo = self.store["repos"].get(params[0])
             self._last = [self._repo_tuple(repo)] if repo else []
         elif s.startswith("select r.id, r.url, r.owner, r.name, r.commit_sha, r.status"):
             self._last = [self._repo_tuple(r) + (0,) for r in self.store["repos"].values()]
         elif s.startswith("select id, file_path, stage, error_type, message, created_at"):
+            self._last = []
+        elif "and language in ('markdown', 'config')" in s:
             self._last = []
         elif "from code_chunks" in s:
             self._last = [
@@ -186,6 +188,14 @@ def test_health_and_repo_endpoints():
 
         missing = client.get("/repos/22222222-2222-2222-2222-222222222222")
         assert missing.status_code == 404
+
+
+def test_removed_graph_and_eval_endpoints_return_404():
+    client, repo_id, _store = _make_client()
+    with client:
+        assert client.get(f"/repos/{repo_id}/graph").status_code == 404
+        assert client.get(f"/repos/{repo_id}/eval").status_code == 404
+        assert client.post(f"/repos/{repo_id}/eval", json={}).status_code == 404
 
 
 def test_post_repo_rejects_invalid_url():

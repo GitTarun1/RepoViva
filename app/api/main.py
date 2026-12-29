@@ -1,29 +1,25 @@
-"""FastAPI entrypoint exposing RepoViva Phase 1 (Ask), Phase 2 (Eval), and Phase 3 (Scan)."""
+"""FastAPI entrypoint exposing RepoViva Ask, Security Scan, and Quiz endpoints."""
 
 from contextlib import asynccontextmanager
 import json
 import logging
-from pathlib import Path
 import time
 from uuid import UUID
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import FastAPI, HTTPException, Request
 from psycopg_pool import ConnectionPool
 
 from app.api.rate_limit import (
     SlidingWindowRateLimiter,
-    client_ip_from_request,
     rate_limit_exceeded_response,
+    rate_limit_key_from_request,
 )
 from app.api.schemas import (
     AskRequest,
     AskResponse,
     CitationResponse,
-    CodeEdgeResponse,
     CreateQuizRequest,
     CreateRepoRequest,
-    EvalRunRequest,
-    EvalRunResponse,
     FindingFacts,
     FindingLLMAnalysis,
     HealthResponse,
@@ -32,52 +28,73 @@ from app.api.schemas import (
     QuizQuestionResponse,
     QuizResponse,
     RepoDetailResponse,
-    RepoGraphResponse,
     RepoScansResponse,
     RepoSummaryResponse,
-    RouteRequest,
-    RouteResponse,
     SecurityFindingResponse,
     SecurityScanResponse,
 )
 from app.config import Settings, get_settings
 from app.db import create_pool, run_migrations
-from app.evaluation.dataset import load_eval_dataset
-from app.evaluation.runner import run_evaluation
 from app.indexing.embedder import Embedder, LocalSentenceTransformerEmbedder
 from app.indexing.pipeline import IndexingTimeoutError, index_repository
 from app.ingestion.cloner import CloneError
-from app.ingestion.filters import RepoLimitError
+from app.ingestion.filters import RepoLimitError, overview_file_priority
 from app.llm.base import LLMClient, LLMConfigError, LLMError
 from app.llm.groq import GroqClient
 from app.llm.qa import answer_question
 from app.quiz.generator import generate_quiz, save_quiz
 from app.retrieval.service import retrieve_chunks
-from app.router.service import route_message
+from app.retrieval.vector import RetrievedChunk
 from app.scan.explainer import explain_finding
 from app.scan.service import scan_repository
-from app.security import SecurityValidationError, is_safe_relative_path, mask_secrets
+from app.security import SecurityValidationError, mask_secrets
 
 logger = logging.getLogger(__name__)
-_EVAL_DATA_ROOT = (Path(__file__).resolve().parent.parent.parent / "eval_data").resolve()
 
 
-def _resolve_eval_dataset_path(raw_path: str) -> Path:
-    """Restrict evaluation dataset loading to JSON files inside eval_data/."""
-    candidate = Path(raw_path)
-    if not candidate.is_absolute():
-        candidate = (Path(__file__).resolve().parent.parent.parent / candidate).resolve()
-    else:
-        candidate = candidate.resolve()
-
-    if not candidate.is_file() or not is_safe_relative_path(_EVAL_DATA_ROOT, candidate):
-        raise HTTPException(
-            status_code=400,
-            detail="dataset_path must point to an existing JSON file inside eval_data/.",
+def _fetch_overview_chunks(conn, repo_id: UUID) -> list[RetrievedChunk]:
+    """Load README and dependency chunks ordered by prompt priority."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT
+                id, commit_sha, file_path, language,
+                symbol_name, symbol_kind, start_line, end_line, content
+            FROM code_chunks
+            WHERE repo_id = %s
+              AND language IN ('markdown', 'config')
+            ORDER BY file_path ASC, start_line ASC;
+            """,
+            (repo_id,),
         )
-    if candidate.suffix.lower() != ".json":
-        raise HTTPException(status_code=400, detail="Evaluation dataset must be a .json file.")
-    return candidate
+        rows = cur.fetchall()
+
+    prioritized: list[tuple[int, str, int, RetrievedChunk]] = []
+    for row in rows:
+        priority = overview_file_priority(row[2])
+        if priority is None:
+            continue
+        prioritized.append(
+            (
+                priority,
+                row[2],
+                int(row[6]),
+                RetrievedChunk(
+                    chunk_id=int(row[0]),
+                    commit_sha=row[1],
+                    file_path=row[2],
+                    language=row[3],
+                    symbol_name=row[4],
+                    symbol_kind=row[5],
+                    start_line=int(row[6]),
+                    end_line=int(row[7]),
+                    content=row[8],
+                    similarity=0.0,
+                ),
+            )
+        )
+    prioritized.sort(key=lambda item: (item[0], item[1], item[2]))
+    return [item[3] for item in prioritized]
 
 
 def create_app(
@@ -112,7 +129,7 @@ def create_app(
 
     app = FastAPI(
         title="RepoViva API",
-        description="Phases 1-7: Ask, Evaluate, Scan, Quiz, Router, Code Graph, and Ship.",
+        description="Ask questions about a public GitHub repository, scan it for security issues, and take quizzes.",
         version="1.0.0",
         lifespan=lifespan,
     )
@@ -125,7 +142,7 @@ def create_app(
     async def rate_limit_middleware(request: Request, call_next):
         if cfg.rate_limit_enabled and request.url.path != "/health":
             limiter: SlidingWindowRateLimiter = request.app.state.rate_limiter
-            allowed, retry_after = limiter.check(client_ip_from_request(request))
+            allowed, retry_after = limiter.check(rate_limit_key_from_request(request))
             if not allowed:
                 return rate_limit_exceeded_response(retry_after)
         return await call_next(request)
@@ -180,7 +197,6 @@ def create_app(
             total_bytes=summary.total_bytes,
             indexing_duration_ms=summary.indexing_duration_ms,
             error_count=summary.error_count,
-            already_indexed=summary.already_indexed,
         )
 
     @app.get("/repos", response_model=list[RepoSummaryResponse])
@@ -285,19 +301,20 @@ def create_app(
         with request.app.state.pool.connection() as conn:
             with conn.cursor() as cur:
                 cur.execute(
-                    "SELECT commit_sha, status FROM repositories WHERE id = %s;",
+                    "SELECT commit_sha, status, file_tree FROM repositories WHERE id = %s;",
                     (repo_id,),
                 )
                 repo_row = cur.fetchone()
                 if repo_row is None:
                     raise HTTPException(status_code=404, detail="Repository not found.")
-                commit_sha, status = repo_row
+                commit_sha, status, file_tree = repo_row
                 if status != "ready":
                     raise HTTPException(
                         status_code=409,
                         detail=f"Repository is not ready for queries (status={status}).",
                     )
 
+            overview_chunks = _fetch_overview_chunks(conn, repo_id)
             retrieval_start = time.monotonic()
             chunks = retrieve_chunks(
                 conn=conn,
@@ -315,6 +332,9 @@ def create_app(
                 question=safe_question,
                 chunks=chunks,
                 llm=request.app.state.llm_client,
+                overview_chunks=overview_chunks,
+                file_tree=file_tree or "",
+                commit_sha=commit_sha,
             )
         except LLMConfigError as exc:
             logger.warning("LLM config error for repo %s: %s", repo_id, exc)
@@ -380,86 +400,7 @@ def create_app(
             model=result.model,
         )
 
-    # --- Phase 2: Evaluation endpoints ---
-
-    @app.post("/repos/{repo_id}/eval", response_model=EvalRunResponse)
-    def trigger_eval(repo_id: UUID, body: EvalRunRequest, request: Request) -> EvalRunResponse:
-        with request.app.state.pool.connection() as conn:
-            with conn.cursor() as cur:
-                cur.execute("SELECT status FROM repositories WHERE id = %s;", (repo_id,))
-                repo_row = cur.fetchone()
-                if repo_row is None:
-                    raise HTTPException(status_code=404, detail="Repository not found.")
-                if repo_row[0] != "ready":
-                    raise HTTPException(status_code=409, detail="Repository is not ready.")
-
-        dataset_path = _resolve_eval_dataset_path(body.dataset_path)
-        try:
-            dataset = load_eval_dataset(dataset_path)
-        except Exception as exc:  # noqa: BLE001
-            raise HTTPException(status_code=400, detail=f"Invalid evaluation dataset: {exc}") from exc
-
-        summary = run_evaluation(
-            repo_id=repo_id,
-            dataset=dataset,
-            mode=body.retrieval_mode,
-            pool=request.app.state.pool,
-            embedder=request.app.state.embedder,
-            settings=request.app.state.settings,
-            llm_client=request.app.state.llm_client if body.run_generation else None,
-            run_generation=body.run_generation,
-            top_k=body.top_k,
-            notes=body.notes,
-            resume_run_id=body.resume_run_id,
-        )
-        return EvalRunResponse(**summary.__dict__)
-
-    @app.get("/repos/{repo_id}/eval", response_model=list[EvalRunResponse])
-    def list_eval_runs(repo_id: UUID, request: Request) -> list[EvalRunResponse]:
-        with request.app.state.pool.connection() as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    SELECT
-                        id, repo_id, dataset_version, retrieval_mode,
-                        status, total_questions, answerable_count, unanswerable_count,
-                        completed_count, failed_count,
-                        recall_at_5, mrr, citation_accuracy, faithfulness_score,
-                        abstention_accuracy, avg_latency_ms, notes, error_message, created_at
-                    FROM eval_runs
-                    WHERE repo_id = %s
-                    ORDER BY created_at DESC;
-                    """,
-                    (repo_id,),
-                )
-                rows = cur.fetchall()
-
-        return [
-            EvalRunResponse(
-                run_id=r[0],
-                repo_id=r[1],
-                dataset_version=r[2],
-                retrieval_mode=r[3],
-                status=r[4],
-                total_questions=r[5],
-                answerable_count=r[6],
-                unanswerable_count=r[7],
-                completed_count=r[8],
-                failed_count=r[9],
-                recall_at_5=r[10],
-                mrr=r[11],
-                citation_accuracy=r[12],
-                faithfulness_score=r[13],
-                abstention_accuracy=r[14],
-                avg_latency_ms=r[15],
-                notes=r[16],
-                error_message=r[17],
-                created_at=r[18],
-            )
-            for r in rows
-        ]
-
-    # --- Phase 3: Security Scan endpoints ---
+    # --- Security Scan endpoints ---
 
     @app.post("/repos/{repo_id}/scan", response_model=list[SecurityScanResponse])
     def run_repo_scan(repo_id: UUID, request: Request) -> list[SecurityScanResponse]:
@@ -504,7 +445,7 @@ def create_app(
                         error_message, created_at
                     FROM security_scans
                     WHERE repo_id = %s
-                    ORDER BY created_at DESC;
+                    ORDER BY created_at DESC, id DESC;
                     """,
                     (repo_id,),
                 )
@@ -512,14 +453,20 @@ def create_app(
 
                 cur.execute(
                     """
+                    WITH latest_scans AS (
+                        SELECT DISTINCT ON (scanner) id
+                        FROM security_scans
+                        WHERE repo_id = %s
+                        ORDER BY scanner, created_at DESC, id DESC
+                    )
                     SELECT
-                        id, scan_id, scanner, rule_id, severity, file_path,
-                        start_line, end_line, commit_sha, raw_message,
-                        snippet_masked, llm_explanation, llm_recommendation,
-                        llm_model, created_at
-                    FROM security_findings
-                    WHERE repo_id = %s
-                    ORDER BY created_at DESC, id ASC;
+                        f.id, f.scan_id, f.scanner, f.rule_id, f.severity, f.file_path,
+                        f.start_line, f.end_line, f.commit_sha, f.raw_message,
+                        f.snippet_masked, f.llm_explanation, f.llm_recommendation,
+                        f.llm_model, f.created_at
+                    FROM security_findings f
+                    JOIN latest_scans ls ON ls.id = f.scan_id
+                    ORDER BY f.created_at DESC, f.id ASC;
                     """,
                     (repo_id,),
                 )
@@ -783,110 +730,6 @@ def create_app(
                         )
                     )
         return quizzes
-
-    # --- Phase 5: Query Router endpoint ---
-
-    @app.post("/repos/{repo_id}/route", response_model=RouteResponse)
-    def route_repo_message(repo_id: UUID, body: RouteRequest, request: Request) -> RouteResponse:
-        with request.app.state.pool.connection() as conn:
-            with conn.cursor() as cur:
-                cur.execute("SELECT 1 FROM repositories WHERE id = %s;", (repo_id,))
-                if cur.fetchone() is None:
-                    raise HTTPException(status_code=404, detail="Repository not found.")
-
-        safe_message = mask_secrets(body.message.strip())
-        decision = route_message(safe_message)
-        return RouteResponse(
-            method=decision.method,
-            intent=decision.intent,
-            confidence=decision.confidence,
-            scores=decision.scores,
-        )
-
-    # --- Phase 6: Code Graph endpoint ---
-
-    @app.get("/repos/{repo_id}/graph", response_model=RepoGraphResponse)
-    def get_repo_graph(
-        repo_id: UUID,
-        request: Request,
-        chunk_id: int | None = Query(default=None, ge=1),
-        symbol: str | None = Query(default=None, min_length=1, max_length=120),
-        limit: int = Query(default=100, ge=1, le=500),
-    ) -> RepoGraphResponse:
-        with request.app.state.pool.connection() as conn:
-            with conn.cursor() as cur:
-                cur.execute("SELECT 1 FROM repositories WHERE id = %s;", (repo_id,))
-                if cur.fetchone() is None:
-                    raise HTTPException(status_code=404, detail="Repository not found.")
-
-                cur.execute(
-                    """
-                    SELECT
-                        COUNT(*) AS total,
-                        COUNT(target_chunk_id) AS resolved
-                    FROM code_edges
-                    WHERE repo_id = %s;
-                    """,
-                    (repo_id,),
-                )
-                total_edges, resolved_edges = (int(x) for x in cur.fetchone())
-
-                conditions = ["e.repo_id = %s"]
-                params: list = [repo_id]
-                if chunk_id is not None:
-                    conditions.append("(e.source_chunk_id = %s OR e.target_chunk_id = %s)")
-                    params.extend([chunk_id, chunk_id])
-                if symbol is not None:
-                    conditions.append("lower(e.target_symbol) = lower(%s)")
-                    params.append(symbol.strip())
-                params.append(limit)
-
-                where_sql = " AND ".join(conditions)
-                cur.execute(
-                    f"""
-                    SELECT
-                        e.id,
-                        e.source_chunk_id,
-                        sc.file_path,
-                        sc.symbol_name,
-                        e.target_symbol,
-                        e.target_chunk_id,
-                        tc.file_path,
-                        tc.symbol_name,
-                        e.edge_kind,
-                        e.line_number
-                    FROM code_edges e
-                    JOIN code_chunks sc ON sc.id = e.source_chunk_id
-                    LEFT JOIN code_chunks tc ON tc.id = e.target_chunk_id
-                    WHERE {where_sql}
-                    ORDER BY e.id ASC
-                    LIMIT %s;
-                    """,
-                    params,
-                )
-                rows = cur.fetchall()
-
-        return RepoGraphResponse(
-            repo_id=repo_id,
-            total_edges=total_edges,
-            resolved_edges=resolved_edges,
-            unresolved_edges=total_edges - resolved_edges,
-            edges=[
-                CodeEdgeResponse(
-                    id=int(r[0]),
-                    source_chunk_id=int(r[1]),
-                    source_file_path=r[2],
-                    source_symbol_name=r[3],
-                    target_symbol=r[4],
-                    target_chunk_id=(int(r[5]) if r[5] is not None else None),
-                    target_file_path=r[6],
-                    target_symbol_name=r[7],
-                    edge_kind=r[8],
-                    line_number=int(r[9]),
-                )
-                for r in rows
-            ],
-        )
 
     return app
 

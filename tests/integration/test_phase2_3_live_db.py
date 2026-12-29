@@ -249,9 +249,8 @@ def test_live_phase2_fts_hybrid_eval_and_phase3_scan_separation(tmp_path):
             run_db_migrations=False,
         )
         with TestClient(app) as client:
-            eval_list = client.get(f"/repos/{repo_id}/eval")
-            assert eval_list.status_code == 200
-            assert len(eval_list.json()) == 4
+            assert client.get(f"/repos/{repo_id}/eval").status_code == 404
+            assert client.get(f"/repos/{repo_id}/graph").status_code == 404
 
             scans_resp = client.get(f"/repos/{repo_id}/scans")
             assert scans_resp.status_code == 200
@@ -268,10 +267,182 @@ def test_live_phase2_fts_hybrid_eval_and_phase3_scan_separation(tmp_path):
             assert explained["facts"]["raw_message"] == "Deterministic scanner fact."
             assert explained["llm_analysis"]["explanation"] == "AI explanation here."
             assert explained["llm_analysis"]["recommendation"] == "Replace eval."
+
+            # Re-run scan with a new semgrep finding and a gitleaks finding:
+            # GET /scans must return only the latest scan's findings per scanner.
+            def fake_semgrep_v2(**_kwargs):
+                return ScanExecutionResult(
+                    scanner="semgrep",
+                    scanner_version="1.0.0-test",
+                    config_version="repoviva-semgrep-v1",
+                    status="completed",
+                    findings=[
+                        RawFinding(
+                            scanner="semgrep",
+                            rule_id="repoviva-py-exec",
+                            severity="ERROR",
+                            file_path="billing.py",
+                            start_line=2,
+                            end_line=2,
+                            raw_message="Latest semgrep finding.",
+                            snippet_masked="exec(y)",
+                        )
+                    ],
+                    duration_ms=40,
+                )
+
+            def fake_gitleaks_v2(**_kwargs):
+                return ScanExecutionResult(
+                    scanner="gitleaks",
+                    scanner_version="8.0.0-test",
+                    config_version="repoviva-gitleaks-v1",
+                    status="completed",
+                    findings=[
+                        RawFinding(
+                            scanner="gitleaks",
+                            rule_id="generic-api-key",
+                            severity="HIGH",
+                            file_path="auth.py",
+                            start_line=3,
+                            end_line=3,
+                            raw_message="Latest gitleaks finding.",
+                            snippet_masked="[REDACTED]",
+                        )
+                    ],
+                    duration_ms=12,
+                )
+
+            scan_repository(
+                repo_id=repo_id,
+                repo_url="https://github.com/repoviva-test/eval-sample",
+                target_commit_sha="d" * 40,
+                settings=settings,
+                pool=pool,
+                cloner=fake_cloner,
+                semgrep_runner=fake_semgrep_v2,
+                gitleaks_runner=fake_gitleaks_v2,
+            )
+            latest_findings = client.get(f"/repos/{repo_id}/scans").json()["findings"]
+            messages = {f["facts"]["raw_message"] for f in latest_findings}
+            assert messages == {"Latest semgrep finding.", "Latest gitleaks finding."}
     finally:
         if repo_id is not None:
             with pool.connection() as conn:
                 with conn.cursor() as cur:
                     cur.execute("DELETE FROM repositories WHERE id = %s;", (repo_id,))
                 conn.commit()
+        pool.close()
+
+
+@pytest.mark.skipif(
+    os.getenv("RUN_DB_TESTS") != "1",
+    reason="Set RUN_DB_TESTS=1 with PostgreSQL+pgvector running to execute live DB tests.",
+)
+def test_live_migration007_rebuild_and_older_commit_cleanup(tmp_path):
+    settings = Settings(EMBEDDING_DIM=384, MIN_SIMILARITY_SCORE=0.05)
+    run_migrations(settings.database_url)
+    pool = create_pool(settings.database_url)
+    embedder = _Dim384KeywordHashEmbedder()
+
+    repo_dir = tmp_path / "overview_repo"
+    repo_dir.mkdir()
+    (repo_dir / "README.md").write_text("# Demo App\nRuns with FastAPI.\n", encoding="utf-8")
+    (repo_dir / "requirements.txt").write_text("fastapi==0.168.4\n", encoding="utf-8")
+    (repo_dir / ".env").write_text("GROQ_API_KEY=gsk_supersecretvalue123456\n", encoding="utf-8")
+    (repo_dir / "main.py").write_text("def greet():\n    return 'hi'\n", encoding="utf-8")
+
+    created_ids = []
+    try:
+        # Verify migration 007 removed code_edges and router columns, and added file_tree.
+        with pool.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT EXISTS (
+                        SELECT 1 FROM information_schema.tables
+                        WHERE table_schema = 'public' AND table_name = 'code_edges'
+                    );
+                    """
+                )
+                assert cur.fetchone()[0] is False
+                cur.execute(
+                    """
+                    SELECT column_name FROM information_schema.columns
+                    WHERE table_schema = 'public' AND table_name = 'query_logs';
+                    """
+                )
+                qlog_cols = {r[0] for r in cur.fetchall()}
+                assert not ({"router_method", "predicted_intent", "router_confidence"} & qlog_cols)
+
+        def _make_cloner(sha: str):
+            @contextmanager
+            def _cloner(raw_url: str, _cfg: Settings):
+                yield ClonedRepo(
+                    path=repo_dir,
+                    commit_sha=sha,
+                    parsed_url=validate_github_url(raw_url),
+                )
+            return _cloner
+
+        url = "https://github.com/repoviva-test/overview-cleanup"
+        v1 = index_repository(url, settings, pool, embedder, cloner=_make_cloner("1" * 40))
+        created_ids.append(v1.repo_id)
+        assert v1.file_count == 3  # README.md, requirements.txt, main.py (NOT .env)
+
+        # Re-indexing same commit rebuilds instead of skipping.
+        v1_rebuilt = index_repository(url, settings, pool, embedder, cloner=_make_cloner("1" * 40))
+        assert v1_rebuilt.repo_id == v1.repo_id
+
+        with pool.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT file_tree FROM repositories WHERE id = %s;", (v1.repo_id,))
+                tree = cur.fetchone()[0]
+                assert "README.md" in tree
+                assert ".env" not in tree
+                cur.execute("SELECT DISTINCT file_path FROM code_chunks WHERE repo_id = %s;", (v1.repo_id,))
+                paths = {r[0] for r in cur.fetchall()}
+                assert paths == {"README.md", "requirements.txt", "main.py"}
+
+                # Seed a query_log, scan, and quiz on v1 so we can prove CASCADE cleanup.
+                cur.execute(
+                    """
+                    INSERT INTO query_logs (repo_id, commit_sha, question, answer, abstained, retrieval_mode, retrieval_latency_ms)
+                    VALUES (%s, %s, 'q?', 'a.', false, 'hybrid', 10);
+                    """,
+                    (v1.repo_id, "1" * 40),
+                )
+                cur.execute(
+                    """
+                    INSERT INTO security_scans (id, repo_id, commit_sha, scanner, config_version, status)
+                    VALUES ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', %s, %s, 'semgrep', 'v1', 'completed');
+                    """,
+                    (v1.repo_id, "1" * 40),
+                )
+                cur.execute(
+                    """
+                    INSERT INTO quizzes (id, repo_id, commit_sha, topic, requested_count)
+                    VALUES ('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', %s, %s, 'greet', 1);
+                    """,
+                    (v1.repo_id, "1" * 40),
+                )
+            conn.commit()
+
+        # Indexing a newer commit deletes v1 and cascades its logs, scans, and quizzes.
+        v2 = index_repository(url, settings, pool, embedder, cloner=_make_cloner("2" * 40))
+        created_ids.append(v2.repo_id)
+        assert v2.repo_id != v1.repo_id
+
+        with pool.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT id FROM repositories WHERE url = %s;", (url,))
+                assert [r[0] for r in cur.fetchall()] == [v2.repo_id]
+                for table in ("query_logs", "security_scans", "quizzes"):
+                    cur.execute(f"SELECT COUNT(*) FROM {table} WHERE repo_id = %s;", (v1.repo_id,))
+                    assert cur.fetchone()[0] == 0
+    finally:
+        with pool.connection() as conn:
+            with conn.cursor() as cur:
+                for rid in created_ids:
+                    cur.execute("DELETE FROM repositories WHERE id = %s;", (rid,))
+            conn.commit()
         pool.close()

@@ -67,3 +67,27 @@ def test_api_rate_limit_middleware_returns_429_and_skips_health():
         blocked = client.get("/repos")
         assert blocked.status_code == 429
         assert "Retry-After" in blocked.headers
+
+
+def test_rate_limit_key_scopes_loopback_by_session_id_and_ignores_externally():
+    from starlette.requests import Request
+    from app.api.rate_limit import rate_limit_key_from_request
+
+    def _req(host: str, session_id: str | None = None) -> Request:
+        headers = [(b"x-session-id", session_id.encode())] if session_id is not None else []
+        scope = {
+            "type": "http",
+            "method": "GET",
+            "path": "/repos",
+            "headers": headers,
+            "client": (host, 12345),
+        }
+        return Request(scope)
+
+    # Loopback requests with different valid session IDs get separate buckets.
+    assert rate_limit_key_from_request(_req("127.0.0.1", "session-aaaa-1111")) == "127.0.0.1:session-aaaa-1111"
+    assert rate_limit_key_from_request(_req("127.0.0.1", "session-bbbb-2222")) == "127.0.0.1:session-bbbb-2222"
+    # Invalid session ID falls back to IP.
+    assert rate_limit_key_from_request(_req("127.0.0.1", "bad!id")) == "127.0.0.1"
+    # Non-loopback external requests MUST ignore X-Session-ID.
+    assert rate_limit_key_from_request(_req("203.0.113.5", "session-aaaa-1111")) == "203.0.113.5"

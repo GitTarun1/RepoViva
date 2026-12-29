@@ -153,3 +153,18 @@ enum Status {
     assert by_name["OrderService.total"].symbol_kind == "method"
     assert by_name["OrderService.Helper.format"].symbol_kind == "method"
     assert by_name["Status"].symbol_kind == "class"
+
+
+def test_markdown_and_config_chunking_preserves_lines():
+    readme = "\n".join(f"# Section {i}" for i in range(1, 26))
+    chunks = chunk_source_code("README.md", "markdown", readme, max_lines=10)
+    assert len(chunks) == 3
+    assert all(c.symbol_kind == "document" and c.language == "markdown" for c in chunks)
+    assert (chunks[0].start_line, chunks[0].end_line) == (1, 10)
+    assert (chunks[2].start_line, chunks[2].end_line) == (21, 25)
+
+    reqs = "fastapi==0.168.4\npydantic==2.14.4\n"
+    cfg_chunks = chunk_source_code("requirements.txt", "config", reqs, max_lines=120)
+    assert len(cfg_chunks) == 1
+    assert cfg_chunks[0].symbol_kind == "document"
+    assert cfg_chunks[0].symbol_name == "requirements.txt"
