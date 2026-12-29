@@ -8,6 +8,17 @@ Paste a public GitHub link (`https://github.com/owner/repo`) and do three things
 
 Python and Java repositories are supported, along with project docs and config files (`README*`, `requirements*.txt`, `pyproject.toml`, `package.json`, `pom.xml`, `build.gradle`, `Dockerfile`, and `docker-compose.yml`) so Ask can answer general questions about purpose, tech stack, setup, and structure. `.env` files are never indexed.
 
+> **Hosted demo note:** Security scanning is off on Streamlit Community Cloud because of free hosting limits. To use Security Scan, clone the repo and run it with Docker:
+>
+> ```bash
+> git clone https://github.com/GitTarun1/RepoViva.git
+> cd RepoViva
+> cp .env.example .env    # Windows: Copy-Item .env.example .env
+> # add GROQ_API_KEY to .env
+> docker compose up --build
+> # open http://127.0.0.1:8501
+> ```
+
 ---
 
 ## How It Works

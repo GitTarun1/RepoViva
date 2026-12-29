@@ -31,7 +31,6 @@ class RepoSummaryResponse(BaseModel):
     total_bytes: int
     indexing_duration_ms: int | None
     error_count: int = 0
-    already_indexed: bool = False
     error_message: str | None = None
     created_at: datetime | None = None
 

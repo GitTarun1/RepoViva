@@ -69,6 +69,8 @@ def test_quiz_hides_answers_until_selection_and_password_gate_blocks_app(monkeyp
 
     monkeypatch.setattr(httpx, "get", _fake_get)
     monkeypatch.delenv("APP_PASSWORD", raising=False)
+    import streamlit as st
+    st.cache_data.clear()
 
     at = AppTest.from_file(ui_path).run()
     assert not at.exception
@@ -88,3 +90,60 @@ def test_quiz_hides_answers_until_selection_and_password_gate_blocks_app(monkeyp
     assert not locked.exception
     assert len(locked.radio) == 0
     assert any("Sign in to RepoViva" in s.value for s in locked.subheader)
+
+
+def test_security_scan_notice_when_both_scanners_missing_vs_one_missing(monkeypatch):
+    from pathlib import Path
+    import shutil
+    from streamlit.testing.v1 import AppTest
+    import httpx
+
+    ui_path = Path(__file__).resolve().parent.parent.parent / "app" / "ui" / "app.py"
+
+    def _fake_get(url, **_kwargs):
+        if url.endswith("/repos"):
+            return httpx.Response(
+                200,
+                json=[{"id": "22222222-2222-2222-2222-222222222222", "owner": "acme", "name": "scan-demo", "status": "ready"}],
+            )
+        if url.endswith("/scans"):
+            return httpx.Response(
+                200,
+                json={
+                    "scans": [
+                        {"scanner": "semgrep", "status": "unavailable"},
+                        {"scanner": "gitleaks", "status": "completed"},
+                    ],
+                    "findings": [],
+                },
+            )
+        if url.endswith("/quizzes"):
+            return httpx.Response(200, json=[])
+        return httpx.Response(404)
+
+    monkeypatch.setattr(httpx, "get", _fake_get)
+    monkeypatch.delenv("APP_PASSWORD", raising=False)
+    monkeypatch.setenv("SEMGREP_BIN", "custom-semgrep")
+    monkeypatch.setenv("GITLEAKS_BIN", "custom-gitleaks")
+    import streamlit as st
+    st.cache_data.clear()
+
+    # Both missing -> info box with Docker steps, Run security scan button disabled.
+    monkeypatch.setattr(shutil, "which", lambda _cmd: None)
+    both_missing = AppTest.from_file(ui_path).run()
+    assert not both_missing.exception
+    assert any(
+        "free hosting limits" in info.value and "docker compose up --build" in info.value
+        for info in both_missing.info
+    )
+    scan_btn = next(b for b in both_missing.button if b.label == "Run security scan")
+    assert scan_btn.disabled is True
+
+    # Only one missing -> keep normal behavior (button enabled, per-scanner warning shown).
+    monkeypatch.setattr(shutil, "which", lambda cmd: "/usr/bin/gitleaks" if cmd == "custom-gitleaks" else None)
+    one_missing = AppTest.from_file(ui_path).run()
+    assert not one_missing.exception
+    assert not any("free hosting limits" in info.value for info in one_missing.info)
+    scan_btn_one = next(b for b in one_missing.button if b.label == "Run security scan")
+    assert scan_btn_one.disabled is False
+    assert any("Semgrep is not installed" in w.value for w in one_missing.warning)

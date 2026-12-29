@@ -387,13 +387,11 @@ def test_live_migration007_rebuild_and_older_commit_cleanup(tmp_path):
         url = "https://github.com/repoviva-test/overview-cleanup"
         v1 = index_repository(url, settings, pool, embedder, cloner=_make_cloner("1" * 40))
         created_ids.append(v1.repo_id)
-        assert v1.already_indexed is False
         assert v1.file_count == 3  # README.md, requirements.txt, main.py (NOT .env)
 
         # Re-indexing same commit rebuilds instead of skipping.
         v1_rebuilt = index_repository(url, settings, pool, embedder, cloner=_make_cloner("1" * 40))
         assert v1_rebuilt.repo_id == v1.repo_id
-        assert v1_rebuilt.already_indexed is False
 
         with pool.connection() as conn:
             with conn.cursor() as cur:

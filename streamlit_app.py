@@ -32,7 +32,7 @@ def _load_secrets_into_env() -> None:
 @st.cache_resource(show_spinner=False)
 def _start_api_server() -> dict:
     """Start the FastAPI backend on 127.0.0.1:8000 once in a background thread."""
-    state: dict = {"error": None, "thread": None}
+    state: dict = {"error": None, "thread": None, "healthy": False}
 
     def _run() -> None:
         try:
@@ -80,12 +80,14 @@ def _wait_for_health(state: dict, timeout_seconds: float = HEALTH_TIMEOUT_SECOND
 
 _load_secrets_into_env()
 server_state = _start_api_server()
-startup_error = _wait_for_health(server_state)
-if startup_error is not None:
-    _start_api_server.clear()
-    st.error(f"Could not start RepoViva backend: {startup_error}")
-    if st.button("Retry startup"):
-        st.rerun()
-    st.stop()
+if not server_state.get("healthy"):
+    startup_error = _wait_for_health(server_state)
+    if startup_error is not None:
+        _start_api_server.clear()
+        st.error(f"Could not start RepoViva backend: {startup_error}")
+        if st.button("Retry startup"):
+            st.rerun()
+        st.stop()
+    server_state["healthy"] = True
 
 runpy.run_module("app.ui.app", run_name="__main__")

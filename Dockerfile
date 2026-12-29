@@ -18,13 +18,14 @@ RUN apt-get update \
     && tar -xzf /tmp/gitleaks.tar.gz -C /usr/local/bin gitleaks \
     && chmod +x /usr/local/bin/gitleaks \
     && rm -f /tmp/gitleaks.tar.gz \
-    && apt-get purge -y --auto-remove curl tar \
+    && apt-get purge -y --auto-remove curl \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt \
+RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch==2.16.0 \
+    && pip install --no-cache-dir -r requirements.txt \
     && pip install --no-cache-dir semgrep==1.189.0
 
 COPY app/ ./app/

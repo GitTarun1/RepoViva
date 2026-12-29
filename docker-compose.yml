@@ -50,6 +50,7 @@ services:
       - api
     environment:
       API_BASE_URL: http://api:8000
+      APP_PASSWORD: ${APP_PASSWORD:-}
     ports:
       - "127.0.0.1:8501:8501"
     command: ["streamlit", "run", "app/ui/app.py", "--server.address", "0.0.0.0", "--server.port", "8501"]

@@ -39,7 +39,6 @@ class IndexSummary:
     total_bytes: int
     indexing_duration_ms: int
     error_count: int
-    already_indexed: bool = False
 
 
 class IndexingTimeoutError(TimeoutError):

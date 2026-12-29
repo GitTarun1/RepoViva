@@ -20,27 +20,27 @@ This file records verified library/model decisions, official sources checked, an
 ### 2. Local Embeddings
 - **Choice:** `sentence-transformers` with `sentence-transformers/all-MiniLM-L6-v2` (384 dimensions).
 - **Why?** Runs 100% locally on CPU, small (~80 MB, ~22.7M parameters), no API key, no repo code leaves the machine during indexing.
-- **Trade-off:** Default max sequence length is 256 tokens, so very long functions may have their tail truncated during embedding (chunking by method/function and keeping `MAX_CHUNK_LINES=120` reduces this). Retrieval quality on code identifiers will be measured in Phase 2 against keyword and hybrid search.
+- **Trade-off:** Default max sequence length is 256 tokens, so very long functions may have their tail truncated during embedding (chunking by method/function and keeping `MAX_CHUNK_LINES=120` reduces this). Retrieval quality on code identifiers was measured in Phase 2 against keyword and hybrid search (see Section 11 for the recorded benchmark).
 - **Docs checked:** `https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2`, `https://sbert.net`
 
 ### 3. Database & Vector Index
 - **Choice:** PostgreSQL 17 with `pgvector` (`pgvector/pgvector:pg17` via Docker Compose), accessed using `psycopg` v3 + `psycopg-pool` + `pgvector.psycopg.register_vector`.
 - **Index:** HNSW with `vector_cosine_ops` queried with the cosine distance operator `<=>`.
-- **Why plain SQL + `psycopg` instead of SQLAlchemy ORM?** Fewer abstractions, explicit parameterized SQL queries, and simple numbered migration files (`migrations/001_init.sql`) that a fresher can explain line by line.
-- **Trade-off:** HNSW uses more memory and slightly slower inserts than no index, and returns approximate nearest neighbors. For small repos in Phase 1, exact scan would also work, but HNSW mirrors real production setups.
+- **Why plain SQL + `psycopg` instead of SQLAlchemy ORM?** Fewer abstractions, explicit parameterized SQL queries, and simple numbered migration files (`migrations/001_init.sql` through `007_overview_and_cleanup.sql`) that a fresher can explain line by line.
+- **Trade-off:** HNSW uses more memory and slightly slower inserts than no index, and returns approximate nearest neighbors. For small repos, exact scan would also work, but HNSW mirrors real production setups.
 - **Docs checked:** Docker Hub `pgvector/pgvector`, `pgvector-python` / `psycopg` v3 documentation.
 
 ### 4. AST Chunking (`tree-sitter`)
 - **Choice:** `tree-sitter` + `tree-sitter-python` + `tree-sitter-java` using the modern `Language(grammar.language())` and `Parser(language)` API.
 - **Why?** Chunks code at real syntax boundaries (classes, functions, methods, constructors) instead of arbitrary character windows, preserving accurate `start_line` and `end_line` numbers for commit-pinned citations.
-- **Trade-off:** Only Python and Java are supported in Phase 1; other languages are intentionally skipped.
+- **Trade-off:** Only Python and Java source files are AST-chunked. Overview docs and configs (`README*`, `requirements*.txt`, `pyproject.toml`, `package.json`, `pom.xml`, `build.gradle`, `Dockerfile`, `docker-compose.yml`) are indexed as line-window `document` chunks so Ask can answer general project questions. Other files and all `.env` / `.env.*` files are skipped.
 
 ### 5. Web API & UI
 - **Choice:** `fastapi` + `pydantic` + `pydantic-settings` + `uvicorn` for the backend; `streamlit` for the thin UI client.
 - **Why?** FastAPI gives typed request/response validation and automatic OpenAPI docs (`/docs`). Streamlit lets us ship a clean Python UI without introducing Node/React.
 
 ### 6. Dependency Pinning
-- Exact installed versions tested on Python 3.13.5 are pinned in `requirements.txt` (updated after verifying installation).
+- Exact installed runtime versions tested on Python 3.13.5 are pinned in `requirements.txt`, and dev/test dependencies (`pytest`, `pyyaml`) are pinned in `requirements-dev.txt` (which includes `-r requirements.txt`).
 
 ## Phase 2 — Evaluate
 
@@ -50,6 +50,7 @@ This file records verified library/model decisions, official sources checked, an
 - **Hybrid Fusion:** Reciprocal Rank Fusion (`sum(1 / (k + rank))`, default `k=60`) combines vector and keyword ranks without fragile score normalization between cosine similarity (`[-1, 1]`) and `ts_rank_cd` (unbounded positive float).
 - **No fabricated metrics:** When `run_generation=False` (or when no `LLMClient` is run), `citation_accuracy`, `faithfulness_score`, and `abstention_accuracy` are stored as `NULL` rather than fake numbers.
 - **Rate limits, per-question persistence & resumability (Fix 7):** Groq docs (`https://console.groq.com/docs/rate-limits`) confirm HTTP `429` responses include a `retry-after` header in seconds. `GroqClient` retries `429` respecting `retry-after` (or exponential backoff + jitter) up to `GROQ_MAX_RETRIES`, and stops immediately without sleeping if `retry-after > GROQ_MAX_RETRY_WAIT_SECONDS` (raising `LLMRateLimitError`). Long runs execute via `python -m app.evaluation.cli`, commit `eval_results` after every question (`migrations/005_eval_resumability.sql`), never count failed calls in scores, support `--resume-run-id`, and compare modes strictly on questions completed by all three modes (`compare` subcommand).
+- **Eval HTTP endpoints (Removed):** `POST /repos/{repo_id}/eval` and `GET /repos/{repo_id}/eval` were removed during product simplification; the offline CLI (`app/evaluation/cli.py`) remains for measuring retrieval accuracy.
 
 ## Phase 3 — Scan
 
@@ -62,7 +63,8 @@ This file records verified library/model decisions, official sources checked, an
 - **Pinned-commit scan & Git symlinks (Fixes 4 & 9):** `/repos/{id}/scan` fetches and checks out the exact indexed `commit_sha` (enforcing live `max_repo_bytes` and `clone_timeout_seconds` limits via `_run_monitored_git`), failing with `CloneError` if unavailable. `list_git_symlink_paths()` runs `git ls-files -s -z` to catch mode `120000` symlinks that `core.symlinks=false` checks out as plain text files.
 - **Secret redaction:** Reported `Secret` values from Gitleaks are replaced with `[REDACTED]` and then run through `mask_secrets()` before DB storage or LLM explanation calls.
 - **Docs checked:** `https://semgrep.dev/docs/cli-reference`, `https://semgrep.dev/docs/ignoring-files-folders-code`, Semgrep `1.101.0` changelog on GitHub, `https://github.com/gitleaks/gitleaks` (v8.19+ `gitleaks dir`, `--ignore-gitleaks-allow`, `[extend] useDefault = true`).
-- **Scanner runtime:** Verified live via Docker images `semgrep/semgrep:latest` (`1.189.0`) and `ghcr.io/gitleaks/gitleaks:latest` (`v8.30.1`); host `PATH` lacks native binaries, so API runners return `status="unavailable"` when invoked without them installed.
+- **Scanner runtime:** Verified live via Docker images `semgrep/semgrep:latest` (`1.189.0`) and `ghcr.io/gitleaks/gitleaks:latest` (`v8.30.1`); both are installed inside RepoViva's `Dockerfile` so Docker Compose supports scanning out of the box. On hosts without native binaries (such as Streamlit Community Cloud), the API returns `status="unavailable"` and the UI disables scanning with Docker instructions when both binaries are missing.
+- **Latest findings per scanner:** `GET /repos/{id}/scans` returns only the latest scan's findings per scanner (`DISTINCT ON (scanner)`).
 
 ## Phase 4 — Quiz
 
@@ -72,24 +74,27 @@ This file records verified library/model decisions, official sources checked, an
 - **Blind second support check (Fix 5):** Passing the verbatim quote check isn't enough (e.g., `"return"` literally appears inside `add()`). `verify_quiz_answer_support()` asks the LLM *blindly* — without showing the marked `correct_option` or explanation — which options the chunk directly supports. A question is accepted **only** if the returned list is exactly `[correct_option]`; any mismatch, ambiguity, empty/invalid JSON, or `LLMError` rejects it.
 
 - **Why `scikit-learn==1.10.0` stays in `requirements.txt`:** The Phase 5 query router was removed when simplifying RepoViva to Ask, Security Scan, and Quiz, but `pip show scikit-learn` confirms it is required directly by `sentence-transformers`.
-- **UI simplification:** `app/ui/app.py` exposes only Ask (always hybrid search), Security Scan, and Quiz (1–5 questions, accepted only), caching `GET` calls with `@st.cache_data(ttl=60)` to avoid unnecessary rate-limit pressure. Code graph and evaluation remain available via the backend API and CLI.
+- **UI simplification:** `app/ui/app.py` exposes only Ask (always hybrid search, plus trimmed overview docs and file tree), Security Scan, and Quiz (1–5 questions, accepted only, answers hidden until selected), caching `GET` calls with `@st.cache_data(ttl=60)` to avoid unnecessary rate-limit pressure. Code graph and eval HTTP endpoints were removed; only the evaluation CLI (`python -m app.evaluation.cli`) remains.
 
-## Phase 6 — Code Graph
+## Phase 6 — Code Graph (Removed)
 
-### 11. PostgreSQL `code_edges` & Graph-Expanded Retrieval
-- **Choice:** Reuse `tree-sitter` (Python & Java) to extract `calls` and `inherits` edges during indexing and store them in PostgreSQL (`migrations/006_code_graph.sql`), resolving targets conservatively (prefer exact/same-file; leave ambiguous cross-file targets `NULL`).
-- **Expansion (`hybrid_graph`):** Start from hybrid RRF seeds (`top_k - 1` when `top_k >= 3`), add 1-hop incoming/outgoing resolved neighbors scored at `parent_score * 0.35`, backfill from hybrid if fewer than `top_k`, and return `top_k` total so comparisons stay apples-to-apples.
+### 11. PostgreSQL `code_edges` & Graph-Expanded Retrieval — Removed
+- **Status:** **Removed** in `migrations/007_overview_and_cleanup.sql` and follow-up cleanup (`code_edges` table dropped; `app/indexing/graph.py`, `app/retrieval/graph.py`, `hybrid_graph` mode, and `GET /repos/{repo_id}/graph` removed; historical `hybrid_graph` rows normalized to `hybrid`). Leftover Phase 5 router columns (`router_method`, `predicted_intent`, `router_confidence`) were also dropped from `query_logs`.
+- **Previous choice (historical):** Reused `tree-sitter` (Python & Java) to extract `calls` and `inherits` edges during indexing and store them in PostgreSQL (`migrations/006_code_graph.sql`), resolving targets conservatively (prefer exact/same-file; leave ambiguous cross-file targets `NULL`).
+- **Previous expansion (`hybrid_graph`, removed):** Started from hybrid RRF seeds (`top_k - 1` when `top_k >= 3`), added 1-hop incoming/outgoing resolved neighbors scored at `parent_score * 0.35`, backfilled from hybrid if fewer than `top_k`, and returned `top_k` total so comparisons stayed apples-to-apples.
 - **Honest measured comparison (`eval_data/sample_repo`, `all-MiniLM-L6-v2`, 40/40 completed, retrieval-only):**
   - `sample_repo`: 5 files, 28 chunks, 35 edges (5 resolved in-repo).
   - `vector`: Recall@5 `0.9688`, MRR `0.8724`, avg latency `25.50 ms`
   - `keyword`: Recall@5 `0.9375`, MRR `0.7552`, avg latency `4.65 ms`
   - `hybrid`: Recall@5 `0.9688`, MRR `0.8672`, avg latency `28.23 ms`
   - `hybrid_graph`: Recall@5 `0.9688`, MRR `0.8672`, avg latency `34.92 ms`
-- **Conclusion:** Graph expansion did **not** improve Recall@5 or MRR on this small 5-file repo and added `+6.69 ms` latency. Kept as an optional mode (`hybrid_graph`) and `/graph` explorer rather than replacing `hybrid` as default.
+- **Conclusion:** Graph expansion did **not** improve Recall@5 or MRR on this small 5-file repo and added `+6.69 ms` latency, so it was later removed along with `/graph` to keep the codebase focused on Ask, Security Scan, and Quiz.
 
 ## Phase 7 — Ship
 
-### 12. Rate Limiting, Containerization & CI
-- **Rate Limiter:** Pure-Python thread-safe in-memory sliding window (`app/api/rate_limit.py`, default 60 req/60s per client IP, returns HTTP `429` + `Retry-After`, skips `/health`). Avoids adding Redis for a single-app deployment; trade-off is per-process state (acceptable for single-worker dev/portfolio deployment).
-- **Docker:** Non-root `python:3.13-slim` image with `git` installed (`Dockerfile`) and full `db` + `api` + `ui` stack (`docker-compose.yml`).
-- **CI:** `.github/workflows/ci.yml` runs `compileall`, full `pytest -v` with `pgvector/pgvector:pg17` (`RUN_DB_TESTS=1`), `semgrep --validate`, and `gitleaks.toml` validation.
+### 12. Rate Limiting, Containerization, Cloud Hosting & CI
+- **Rate Limiter:** Pure-Python thread-safe in-memory sliding window (`app/api/rate_limit.py`, default 60 req/60s, returns HTTP `429` + `Retry-After`, skips `/health`). Keys by client IP externally and by `ip:X-Session-ID` on loopback so Streamlit browser sessions do not share one bucket without allowing external clients to spoof headers. Avoids adding Redis for a single-app deployment; trade-off is per-process state.
+- **Optional UI Password Gate:** `APP_PASSWORD` (read from env or Streamlit secrets; empty disables it) checked with `hmac.compare_digest`.
+- **Docker:** Non-root `python:3.13-slim` image with `git`, `semgrep==1.189.0`, and Gitleaks `v8.30.1` installed (`Dockerfile`), plus full `db` + `api` + `ui` stack (`docker-compose.yml`).
+- **Streamlit Community Cloud + Neon:** `streamlit_app.py` copies `st.secrets` into `os.environ`, starts FastAPI in a cached background thread, polls `/health` only once until it passes (clearing the cache on failure so users can retry), and passes `ConnectionPool.check_connection` in `app/db.py` to recover after Neon suspends.
+- **CI:** `.github/workflows/ci.yml` installs `requirements-dev.txt`, runs `compileall`, full `pytest -v` with `pgvector/pgvector:pg17` (`RUN_DB_TESTS=1`), `semgrep --validate`, and `gitleaks.toml` validation.

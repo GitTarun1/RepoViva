@@ -197,7 +197,6 @@ def create_app(
             total_bytes=summary.total_bytes,
             indexing_duration_ms=summary.indexing_duration_ms,
             error_count=summary.error_count,
-            already_indexed=summary.already_indexed,
         )
 
     @app.get("/repos", response_model=list[RepoSummaryResponse])

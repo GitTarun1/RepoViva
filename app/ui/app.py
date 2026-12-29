@@ -1,6 +1,7 @@
 """Streamlit UI for RepoViva: Ask, Security Scan, and Quiz."""
 
 import os
+import shutil
 from uuid import uuid4
 
 import httpx
@@ -128,6 +129,13 @@ def _format_source_line(file_path: str, start_line: int, end_line: int) -> str:
     return f"Source: {file_path}, lines {start_line}-{end_line}"
 
 
+def _are_both_scanners_missing() -> bool:
+    """Return True only when neither Semgrep nor Gitleaks is available on PATH."""
+    semgrep_bin = os.getenv("SEMGREP_BIN", "semgrep").strip() or "semgrep"
+    gitleaks_bin = os.getenv("GITLEAKS_BIN", "gitleaks").strip() or "gitleaks"
+    return shutil.which(semgrep_bin) is None and shutil.which(gitleaks_bin) is None
+
+
 st.set_page_config(page_title="RepoViva", layout="wide")
 st.title("RepoViva")
 _require_app_password()
@@ -155,11 +163,7 @@ with st.sidebar:
                         {"url": repo_url.strip()},
                         session_id=session_id,
                     )
-                    msg = (
-                        f"{result['owner']}/{result['name']} is already indexed."
-                        if result.get("already_indexed")
-                        else f"Indexed {result['owner']}/{result['name']}."
-                    )
+                    msg = f"Indexed {result['owner']}/{result['name']}."
                     _fetch_repos.clear()
                     _fetch_scans.clear()
                     _fetch_quizzes.clear()
@@ -233,11 +237,25 @@ with tab_ask:
 
 with tab_scan:
     st.subheader("Security Scan")
+    both_scanners_missing = _are_both_scanners_missing()
+    if both_scanners_missing:
+        st.info(
+            "Security scanning is off in this hosted demo because of free hosting limits. "
+            "To use it, clone the repo and run it with Docker:\n\n"
+            "```bash\n"
+            "git clone https://github.com/GitTarun1/RepoViva.git\n"
+            "cd RepoViva\n"
+            "cp .env.example .env    # Windows: Copy-Item .env.example .env\n"
+            "# add GROQ_API_KEY to .env\n"
+            "docker compose up --build\n"
+            "# open http://127.0.0.1:8501\n"
+            "```"
+        )
     if selected_repo is None:
         st.info("Index and select a repository first.")
     else:
         repo_id = selected_repo["id"]
-        if st.button("Run security scan"):
+        if st.button("Run security scan", disabled=both_scanners_missing):
             with st.spinner("Scanning repository..."):
                 try:
                     _api_post(
@@ -250,11 +268,13 @@ with tab_scan:
                 except Exception as exc:  # noqa: BLE001
                     st.error(str(exc))
 
-        try:
-            scan_data = _fetch_scans(repo_id, _session_id=session_id)
-        except Exception as exc:  # noqa: BLE001
-            st.error(str(exc))
-            scan_data = None
+        scan_data = None
+        if not both_scanners_missing:
+            try:
+                scan_data = _fetch_scans(repo_id, _session_id=session_id)
+            except Exception as exc:  # noqa: BLE001
+                st.error(str(exc))
+                scan_data = None
 
         if scan_data is not None:
             latest_by_scanner: dict[str, dict] = {}
