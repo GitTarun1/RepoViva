@@ -18,6 +18,7 @@ services:
       retries: 10
 
   api:
+    image: repoviva-app:local
     build: .
     container_name: repoviva-api
     restart: unless-stopped
@@ -43,7 +44,8 @@ services:
     command: ["uvicorn", "app.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
   ui:
-    build: .
+    image: repoviva-app:local
+    pull_policy: never
     container_name: repoviva-ui
     restart: unless-stopped
     depends_on:
