@@ -158,6 +158,60 @@ class TestSecretMasking:
         )
         assert mask_secrets(code) == code
 
+    def test_masks_yaml_properties_dockerfile_xml_gradle_and_db_urls(self):
+        sample = (
+            "  db_password: yamlDbPassword99\n"
+            "  api-key: yamlApiKey12345 # inline note\n"
+            "spring.datasource.password = propDbPass123\n"
+            "mail.api_secret=propApiSecret99\n"
+            "ENV DB_PASSWORD=dockerEqSecret123\n"
+            "ENV API_TOKEN dockerSpaceSecret456\n"
+            "<password>xmlPasswordValue77</password>\n"
+            "<apiToken>xmlTokenValue88</apiToken>\n"
+            '    storePassword "gradleStorePass11"\n'
+            "    keyPassword 'gradleKeyPass22'\n"
+            "postgresql://neondb_owner:npg_SuperSecret99@ep-demo.neon.tech/neondb?sslmode=require\n"
+            "redis://:redisSecretPass123@cache.internal:6379/0\n"
+            "mongodb+srv://admin:mongoSecret456@cluster0.example.net/app\n"
+        )
+        masked = mask_secrets(sample)
+        for secret in (
+            "yamlDbPassword99",
+            "yamlApiKey12345",
+            "propDbPass123",
+            "propApiSecret99",
+            "dockerEqSecret123",
+            "dockerSpaceSecret456",
+            "xmlPasswordValue77",
+            "xmlTokenValue88",
+            "gradleStorePass11",
+            "gradleKeyPass22",
+            "npg_SuperSecret99",
+            "redisSecretPass123",
+            "mongoSecret456",
+        ):
+            assert secret not in masked, f"Secret leaked: {secret}"
+        assert masked.count(REDACTED) == 13
+        assert "# inline note" in masked
+
+    def test_does_not_mask_ordinary_yaml_properties_dockerfile_xml_gradle_or_placeholders(self):
+        safe = (
+            "max_tokens: 3000\n"
+            "password: ${DB_PASSWORD}\n"
+            "secret: true\n"
+            "token: None\n"
+            "password: str\n"
+            "ENV APP_ENV=production\n"
+            "ENV PYTHON_VERSION 3.13\n"
+            "ENV API_KEY ${API_KEY}\n"
+            "<name>RepoViva</name>\n"
+            "<password>${DB_PASSWORD}</password>\n"
+            '    implementation "org.springframework:spring-core:6.0"\n'
+            '    storePassword System.getenv("KEYSTORE_PW")\n'
+            "postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/repoviva\n"
+        )
+        assert mask_secrets(safe) == safe
+
 
 def test_is_safe_relative_path(tmp_path):
     root = tmp_path / "repo"

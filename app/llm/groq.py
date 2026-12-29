@@ -10,6 +10,8 @@ from app.config import Settings
 from app.llm.base import LLMConfigError, LLMError, LLMRateLimitError, LLMResponse
 from app.security import mask_secrets, redact_log_message
 
+MAX_COMPLETION_TOKENS = 3000
+
 
 def _parse_retry_after(header_value: str | None) -> float | None:
     if not header_value:
@@ -64,7 +66,7 @@ class GroqClient:
                 {"role": "user", "content": safe_user},
             ],
             "temperature": 0.1,
-            "max_completion_tokens": 3000,
+            "max_completion_tokens": MAX_COMPLETION_TOKENS,
         }
         if json_mode:
             payload["response_format"] = {"type": "json_object"}

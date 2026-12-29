@@ -90,9 +90,6 @@ class Settings(BaseSettings):
     rate_limit_requests: int = Field(default=60, ge=1, alias="RATE_LIMIT_REQUESTS")
     rate_limit_window_seconds: int = Field(default=60, ge=1, alias="RATE_LIMIT_WINDOW_SECONDS")
 
-    # UI -> API
-    api_base_url: str = Field(default="http://127.0.0.1:8000", alias="API_BASE_URL")
-
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:

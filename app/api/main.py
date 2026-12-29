@@ -39,7 +39,7 @@ from app.indexing.embedder import Embedder, LocalSentenceTransformerEmbedder
 from app.indexing.pipeline import IndexingTimeoutError, index_repository
 from app.ingestion.cloner import CloneError
 from app.ingestion.filters import RepoLimitError, overview_file_priority
-from app.llm.base import LLMClient, LLMConfigError, LLMError
+from app.llm.base import LLMClient, LLMConfigError, LLMError, LLMRateLimitError
 from app.llm.groq import GroqClient
 from app.llm.qa import answer_question
 from app.quiz.generator import generate_quiz, save_quiz
@@ -339,6 +339,12 @@ def create_app(
         except LLMConfigError as exc:
             logger.warning("LLM config error for repo %s: %s", repo_id, exc)
             raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except LLMRateLimitError as exc:
+            logger.warning("LLM rate limit hit for repo %s: %s", repo_id, exc)
+            raise HTTPException(
+                status_code=429,
+                detail="Free limit reached. Please try again later.",
+            ) from exc
         except LLMError as exc:
             logger.warning("LLM error for repo %s: %s", repo_id, exc)
             raise HTTPException(status_code=502, detail=str(exc)) from exc
@@ -552,6 +558,12 @@ def create_app(
         except LLMConfigError as exc:
             logger.warning("LLM config error explaining finding %s: %s", finding_id, exc)
             raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except LLMRateLimitError as exc:
+            logger.warning("LLM rate limit hit explaining finding %s: %s", finding_id, exc)
+            raise HTTPException(
+                status_code=429,
+                detail="Free limit reached. Please try again later.",
+            ) from exc
         except LLMError as exc:
             logger.warning("LLM error explaining finding %s: %s", finding_id, exc)
             raise HTTPException(status_code=502, detail=str(exc)) from exc
@@ -634,6 +646,12 @@ def create_app(
         except LLMConfigError as exc:
             logger.warning("LLM config error generating quiz for repo %s: %s", repo_id, exc)
             raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except LLMRateLimitError as exc:
+            logger.warning("LLM rate limit hit generating quiz for repo %s: %s", repo_id, exc)
+            raise HTTPException(
+                status_code=429,
+                detail="Free limit reached. Please try again later.",
+            ) from exc
         except LLMError as exc:
             logger.warning("LLM error generating quiz for repo %s: %s", repo_id, exc)
             raise HTTPException(status_code=502, detail=str(exc)) from exc

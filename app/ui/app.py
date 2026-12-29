@@ -27,6 +27,8 @@ else:
     )
 
 API_BASE_URL = os.getenv("API_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
+EXAMPLE_REPO_URL = "https://github.com/GitTarun1/RepoViva"
+FREE_LIMIT_MESSAGE = "Free limit reached. Please try again later."
 
 
 def _get_session_id() -> str:
@@ -64,16 +66,25 @@ def _require_app_password() -> None:
     st.stop()
 
 
+def _raise_for_api_error(response: httpx.Response) -> None:
+    if response.status_code < 400:
+        return
+    if response.status_code == 429:
+        raise RuntimeError(FREE_LIMIT_MESSAGE)
+    detail = (
+        response.json().get("detail", response.text)
+        if response.headers.get("content-type", "").startswith("application/json")
+        else response.text
+    )
+    if isinstance(detail, str) and ("rate limit" in detail.lower() or "http 429" in detail.lower()):
+        raise RuntimeError(FREE_LIMIT_MESSAGE)
+    raise RuntimeError(detail)
+
+
 def _api_get(path: str, session_id: str | None = None):
     headers = {"X-Session-ID": session_id} if session_id else {}
     response = httpx.get(f"{API_BASE_URL}{path}", headers=headers, timeout=30.0)
-    if response.status_code >= 400:
-        detail = (
-            response.json().get("detail", response.text)
-            if response.headers.get("content-type", "").startswith("application/json")
-            else response.text
-        )
-        raise RuntimeError(detail)
+    _raise_for_api_error(response)
     return response.json()
 
 
@@ -90,13 +101,7 @@ def _api_post(
         headers=headers,
         timeout=timeout,
     )
-    if response.status_code >= 400:
-        detail = (
-            response.json().get("detail", response.text)
-            if response.headers.get("content-type", "").startswith("application/json")
-            else response.text
-        )
-        raise RuntimeError(detail)
+    _raise_for_api_error(response)
     return response.json()
 
 
@@ -136,6 +141,29 @@ st.title("RepoViva")
 _require_app_password()
 session_id = _get_session_id()
 
+def _run_index(raw_url: str, session_id: str) -> None:
+    clear_index_message(st.session_state)
+    with st.spinner("Indexing... this may take some time."):
+        try:
+            result = _api_post(
+                "/repos",
+                {"url": raw_url},
+                session_id=session_id,
+            )
+            st.session_state["active_repo"] = {
+                "id": result["id"],
+                "owner": result["owner"],
+                "name": result["name"],
+            }
+            msg = f"Indexed {result['owner']}/{result['name']}."
+            _fetch_scans.clear()
+            _fetch_quizzes.clear()
+            record_index_message(st.session_state, msg)
+            st.rerun()
+        except Exception as exc:  # noqa: BLE001
+            st.error(str(exc))
+
+
 with st.sidebar:
     st.header("Repository")
     saved_message = pop_or_read_index_message(st.session_state)
@@ -146,30 +174,20 @@ with st.sidebar:
         "GitHub URL",
         placeholder="https://github.com/owner/repo",
     )
-    if st.button("Index repo", type="primary"):
+    index_clicked = st.button("Index repo", type="primary")
+    st.caption(
+        "Indexing can take a few minutes, especially the first time. "
+        "Please don't refresh the page. Public Python and Java repos only."
+    )
+    example_clicked = st.button("Try an example repo")
+
+    if index_clicked:
         if not repo_url.strip():
             st.warning("Enter a public https://github.com/owner/repo URL.")
         else:
-            clear_index_message(st.session_state)
-            with st.spinner("Indexing repository..."):
-                try:
-                    result = _api_post(
-                        "/repos",
-                        {"url": repo_url.strip()},
-                        session_id=session_id,
-                    )
-                    st.session_state["active_repo"] = {
-                        "id": result["id"],
-                        "owner": result["owner"],
-                        "name": result["name"],
-                    }
-                    msg = f"Indexed {result['owner']}/{result['name']}."
-                    _fetch_scans.clear()
-                    _fetch_quizzes.clear()
-                    record_index_message(st.session_state, msg)
-                    st.rerun()
-                except Exception as exc:  # noqa: BLE001
-                    st.error(str(exc))
+            _run_index(repo_url.strip(), session_id)
+    elif example_clicked:
+        _run_index(EXAMPLE_REPO_URL, session_id)
 
 selected_repo = st.session_state.get("active_repo")
 if selected_repo is None:
@@ -181,6 +199,7 @@ tab_ask, tab_scan, tab_quiz = st.tabs(["Ask", "Security Scan", "Quiz"])
 
 with tab_ask:
     st.subheader("Ask a question")
+    st.caption("AI answers can be wrong. Check the source lines.")
     if selected_repo is None:
         st.info("Index a repository in the sidebar first.")
     else:
@@ -313,6 +332,7 @@ with tab_scan:
 
 with tab_quiz:
     st.subheader("Quiz")
+    st.caption("AI answers can be wrong. Check the source lines.")
     if selected_repo is None:
         st.info("Index a repository in the sidebar first.")
     else:
