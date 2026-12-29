@@ -265,3 +265,66 @@ def test_answer_question_includes_trimmed_overview_and_citable_file_tree():
     assert "... [truncated]" in user_prompt
     # Trimmed README fills budget before req_chunk, keeping prompt bounded.
     assert len(user_prompt) < 16500
+
+
+def test_answer_question_caps_prompt_plus_reply_under_8000_tokens_and_trims_overview_first():
+    from app.llm.groq import MAX_COMPLETION_TOKENS
+    from app.llm.qa import MAX_TOTAL_TOKENS, estimate_tokens
+
+    big_overview = [
+        RetrievedChunk(
+            chunk_id=10,
+            commit_sha="a" * 40,
+            file_path="README.md",
+            language="markdown",
+            symbol_name="README.md",
+            symbol_kind="document",
+            start_line=1,
+            end_line=200,
+            content="Overview text " * 900,
+            similarity=0.0,
+        ),
+        RetrievedChunk(
+            chunk_id=11,
+            commit_sha="a" * 40,
+            file_path="requirements.txt",
+            language="config",
+            symbol_name="requirements.txt",
+            symbol_kind="document",
+            start_line=1,
+            end_line=50,
+            content="pkg==1.0.0\n" * 600,
+            similarity=0.0,
+        ),
+    ]
+    code_chunks = [
+        RetrievedChunk(
+            chunk_id=100 + i,
+            commit_sha="a" * 40,
+            file_path=f"src/mod_{i}.py",
+            language="python",
+            symbol_name=f"fn_{i}",
+            symbol_kind="function",
+            start_line=1,
+            end_line=80,
+            content=f"def fn_{i}():\n    return '{'x' * 3500}'\n",
+            similarity=0.9 - i * 0.05,
+        )
+        for i in range(4)
+    ]
+
+    llm = FakeLLM('{"abstained": false, "answer": "Handled.", "cited_chunk_ids": [100]}')
+    answer_question(
+        question="How does mod_0 work?",
+        chunks=code_chunks,
+        llm=llm,
+        overview_chunks=big_overview,
+        file_tree="README.md\n" + ("app/file.py\n" * 300),
+        commit_sha="a" * 40,
+    )
+    sys_prompt, usr_prompt, _ = llm.calls[0]
+    total_est = estimate_tokens(sys_prompt) + estimate_tokens(usr_prompt) + MAX_COMPLETION_TOKENS
+    assert total_est <= MAX_TOTAL_TOKENS
+    # Overview was trimmed/dropped first so top-ranked code chunk mod_0 stays intact!
+    assert 'file="src/mod_0.py"' in usr_prompt
+    assert 'file="requirements.txt"' not in usr_prompt

@@ -41,7 +41,10 @@ _KNOWN_TOKEN_PATTERNS: tuple[re.Pattern[str], ...] = (
 _AUTH_HEADER_RE = re.compile(
     r"(?i)\b(authorization\s*[:=]\s*['\"]?(?:bearer|basic)\s+)[^\s'\"]+",
 )
-_URL_CREDENTIALS_RE = re.compile(r"(https?://)([^/\s:@]+):([^/\s@]+)@")
+_URL_CREDENTIALS_RE = re.compile(
+    r"(?i)((?:https?|postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|mssql|oracle)://)"
+    r"([^/\s:@]*):((?!\$\{|<)[^/\s@]+)@"
+)
 _SECRET_KEY_NAME = (
     r"[A-Za-z0-9_]*(?:"
     r"api[_-]?key|secret[_-]?key|client[_-]?secret|private[_-]?key|"
@@ -50,7 +53,19 @@ _SECRET_KEY_NAME = (
     r"db[_-]?pass(?:word)?|password|passwd|secret|token"
     r")[A-Za-z0-9_]*"
 )
+_CONFIG_SECRET_WORD = (
+    r"(?:"
+    r"api[_-]?key|secret[_-]?key|client[_-]?secret|private[_-]?key|"
+    r"signing[_-]?secret|jwt[_-]?secret|encryption[_-]?key|"
+    r"access[_-]?token|auth[_-]?token|refresh[_-]?token|bearer[_-]?token|id[_-]?token|"
+    r"db[_-]?pass(?:word)?|storepassword|keypassword|password|passwd|passphrase|secret|token"
+    r")"
+)
 _PLACEHOLDER_VALUE = r"(?:<|\$|your_|changeme|example|placeholder|none|null)"
+_CONFIG_PLACEHOLDER_VALUE = (
+    r"(?:<|\$|%\{|your_|changeme|example|placeholder|"
+    r"(?:true|false|none|null|str|int|bool|float|bytes|string|integer|boolean|number|any|object)\b)"
+)
 
 # Matches code assignments with a quoted string literal ONLY:
 # - Java: static final String JWT_SECRET = "value";
@@ -75,6 +90,34 @@ _ENV_SECRET_RE = re.compile(
     r"[A-Z][A-Z0-9_]*(?:API_KEY|SECRET|PASSWORD|PASSWD|TOKEN|PRIVATE_KEY)[A-Z0-9_]*=)"
     r"(?!['\"]?(?:<|\$|your_|changeme|example|placeholder|none|null))"
     r"([^\s#()\[\]{}]{6,})[ \t]*$",
+)
+# Matches Dockerfile ENV in both forms: `ENV KEY=value` and `ENV KEY value`.
+_DOCKERFILE_ENV_RE = re.compile(
+    rf"(?im)^([ \t]*ENV[ \t]+[A-Za-z0-9_]*{_CONFIG_SECRET_WORD}(?:[ \t]*=[ \t]*|[ \t]+))"
+    rf"(['\"]?)(?!{_CONFIG_PLACEHOLDER_VALUE})([^\s'\"#]{{4,}})\2([ \t]*)$",
+)
+# Matches unquoted YAML secret entries while skipping types/booleans/placeholders/pure numbers.
+_YAML_UNQUOTED_SECRET_RE = re.compile(
+    rf"(?im)^([ \t]*[A-Za-z0-9_.-]*{_CONFIG_SECRET_WORD}[ \t]*:[ \t]*)"
+    rf"(?!['\"]|{_CONFIG_PLACEHOLDER_VALUE}|\d+[ \t]*(?:#.*)?$)"
+    rf"([^\s#'\"()\[\]{{}},;]{{4,}})([ \t]*#.*)?$",
+)
+# Matches unquoted .properties entries (dotted key or no spaces around '='), never normal code.
+_PROPERTIES_UNQUOTED_SECRET_RE = re.compile(
+    rf"(?im)^([ \t]*(?:[A-Za-z0-9_-]+\.[A-Za-z0-9_.-]*{_CONFIG_SECRET_WORD}[ \t]*=[ \t]*|"
+    rf"[A-Za-z0-9_-]*{_CONFIG_SECRET_WORD}=))"
+    rf"(?!['\"]|{_CONFIG_PLACEHOLDER_VALUE}|\d+[ \t]*(?:#.*)?$)"
+    rf"([^\s#'\"()\[\]{{}},;]{{4,}})([ \t]*#.*)?$",
+)
+# Matches XML elements whose tag name ends with a secret word: <password>...</password>.
+_XML_SECRET_TAG_RE = re.compile(
+    rf"(?is)(<([A-Za-z0-9_.:-]*{_CONFIG_SECRET_WORD})(?:\s+[^>]*)?>)"
+    rf"(\s*)(?!{_CONFIG_PLACEHOLDER_VALUE})([^<\s][^<]{{3,}}?)(\s*</\2>)",
+)
+# Matches Gradle Groovy/Kotlin DSL string-literal calls without '=' (e.g. storePassword "...").
+_GRADLE_SECRET_RE = re.compile(
+    rf"(?im)^([ \t]*[A-Za-z0-9_]*{_CONFIG_SECRET_WORD}[ \t]+)"
+    rf"(['\"])(?!{_PLACEHOLDER_VALUE})([^'\"\n]{{4,}})\2[ \t]*$",
 )
 
 REDACTED = "[REDACTED]"
@@ -241,8 +284,13 @@ def mask_secrets(text: str) -> str:
         masked = pattern.sub(REDACTED, masked)
     masked = _AUTH_HEADER_RE.sub(rf"\1{REDACTED}", masked)
     masked = _URL_CREDENTIALS_RE.sub(rf"\1\2:{REDACTED}@", masked)
+    masked = _DOCKERFILE_ENV_RE.sub(rf"\1\2{REDACTED}\2\4", masked)
     masked = _ASSIGNED_SECRET_LITERAL_RE.sub(rf"\1\2\3{REDACTED}\3", masked)
     masked = _QUOTED_KEY_SECRET_LITERAL_RE.sub(rf"\1\2\1\3\4{REDACTED}\4", masked)
+    masked = _GRADLE_SECRET_RE.sub(rf"\1\2{REDACTED}\2", masked)
+    masked = _XML_SECRET_TAG_RE.sub(rf"\1\3{REDACTED}\5", masked)
+    masked = _YAML_UNQUOTED_SECRET_RE.sub(lambda m: f"{m.group(1)}{REDACTED}{m.group(3) or ''}", masked)
+    masked = _PROPERTIES_UNQUOTED_SECRET_RE.sub(lambda m: f"{m.group(1)}{REDACTED}{m.group(3) or ''}", masked)
     masked = _ENV_SECRET_RE.sub(rf"\1{REDACTED}", masked)
     return masked
 

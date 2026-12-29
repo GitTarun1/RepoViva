@@ -2,11 +2,13 @@
 
 import json
 import logging
+import math
 import re
 import time
 from pydantic import BaseModel, Field
 
 from app.llm.base import LLMClient, LLMOutputError
+from app.llm.groq import MAX_COMPLETION_TOKENS
 from app.retrieval.vector import RetrievedChunk
 from app.security import mask_secrets, redact_log_message
 
@@ -16,6 +18,17 @@ ABSTENTION_ANSWER = "I don't know based on the indexed code."
 FILE_TREE_CHUNK_ID = -1
 MAX_FILE_TREE_CHARS = 2500
 MAX_OVERVIEW_CHARS = 12000
+MAX_TOTAL_TOKENS = 8000
+MAX_PROMPT_TOKENS = MAX_TOTAL_TOKENS - MAX_COMPLETION_TOKENS
+# Conservative ratio (code + XML delimiters tokenize denser than plain prose).
+_CHARS_PER_TOKEN = 3
+
+
+def estimate_tokens(text: str) -> int:
+    """Conservatively estimate token count from character length."""
+    if not text:
+        return 0
+    return math.ceil(len(text) / _CHARS_PER_TOKEN)
 
 SYSTEM_PROMPT = """You are RepoViva, a careful code Q&A assistant.
 
@@ -134,16 +147,78 @@ def _build_file_tree_chunk(
     )
 
 
+def _truncate_chunk(chunk: RetrievedChunk, max_chars: int) -> RetrievedChunk:
+    """Shorten a chunk's content to at most max_chars while adjusting end_line."""
+    marker = "\n... [truncated]"
+    if len(chunk.content) <= max_chars:
+        return chunk
+    keep = max(1, max_chars - len(marker))
+    snippet = chunk.content[:keep]
+    end_line = chunk.start_line + max(0, len(snippet.splitlines()) - 1)
+    return RetrievedChunk(
+        chunk_id=chunk.chunk_id,
+        commit_sha=chunk.commit_sha,
+        file_path=chunk.file_path,
+        language=chunk.language,
+        symbol_name=chunk.symbol_name,
+        symbol_kind=chunk.symbol_kind,
+        start_line=chunk.start_line,
+        end_line=max(chunk.start_line, end_line),
+        content=snippet + marker,
+        similarity=chunk.similarity,
+    )
+
+
+def _trim_chunk_list_tail(chunk_list: list[RetrievedChunk], reduce_chars: int) -> list[RetrievedChunk]:
+    """Trim or drop the last chunk in chunk_list by at least reduce_chars."""
+    if not chunk_list or reduce_chars <= 0:
+        return chunk_list
+    last = chunk_list[-1]
+    remaining_chars = len(last.content) - reduce_chars
+    if remaining_chars < 80:
+        return chunk_list[:-1]
+    return [*chunk_list[:-1], _truncate_chunk(last, remaining_chars)]
+
+
+def _fit_context_to_token_budget(
+    question: str,
+    overview_chunks: list[RetrievedChunk],
+    tree_chunk: RetrievedChunk | None,
+    code_chunks: list[RetrievedChunk],
+    max_prompt_tokens: int = MAX_PROMPT_TOKENS,
+) -> tuple[list[RetrievedChunk], str, str]:
+    """Ensure system + user prompt fits under max_prompt_tokens by trimming overview first, then code."""
+    overview = list(overview_chunks)
+    tree = tree_chunk
+    code = list(code_chunks)
+
+    while True:
+        combined = [*overview, *([tree] if tree is not None else []), *code]
+        system_prompt, user_prompt = build_qa_prompts(question, combined)
+        total_tokens = estimate_tokens(system_prompt) + estimate_tokens(user_prompt)
+        if total_tokens <= max_prompt_tokens:
+            return combined, system_prompt, user_prompt
+
+        excess_chars = max(100, (total_tokens - max_prompt_tokens) * _CHARS_PER_TOKEN)
+        if overview:
+            overview = _trim_chunk_list_tail(overview, excess_chars)
+        elif tree is not None:
+            remaining = len(tree.content) - excess_chars
+            tree = None if remaining < 80 else _truncate_chunk(tree, remaining)
+        elif code:
+            code = _trim_chunk_list_tail(code, excess_chars)
+        else:
+            return combined, system_prompt, user_prompt
+
+
 def _combine_context_chunks(
     chunks: list[RetrievedChunk],
     overview_chunks: list[RetrievedChunk] | None = None,
     file_tree: str = "",
     commit_sha: str = "",
-) -> list[RetrievedChunk]:
-    """Combine trimmed overview docs, file tree, and search chunks without duplicate IDs."""
-    combined: list[RetrievedChunk] = []
+) -> tuple[list[RetrievedChunk], RetrievedChunk | None, list[RetrievedChunk]]:
+    """Deduplicate overview docs, file tree, and search chunks by ID."""
     seen_ids: set[int] = set()
-
     effective_sha = commit_sha
     if not effective_sha:
         if chunks:
@@ -151,22 +226,25 @@ def _combine_context_chunks(
         elif overview_chunks:
             effective_sha = overview_chunks[0].commit_sha
 
+    clean_overview: list[RetrievedChunk] = []
     for chunk in _trim_overview_chunks(overview_chunks or []):
         if chunk.chunk_id not in seen_ids:
             seen_ids.add(chunk.chunk_id)
-            combined.append(chunk)
+            clean_overview.append(chunk)
 
     tree_chunk = _build_file_tree_chunk(file_tree, commit_sha=effective_sha)
     if tree_chunk is not None and tree_chunk.chunk_id not in seen_ids:
         seen_ids.add(tree_chunk.chunk_id)
-        combined.append(tree_chunk)
+    else:
+        tree_chunk = None
 
+    clean_code: list[RetrievedChunk] = []
     for chunk in chunks:
         if chunk.chunk_id not in seen_ids:
             seen_ids.add(chunk.chunk_id)
-            combined.append(chunk)
+            clean_code.append(chunk)
 
-    return combined
+    return clean_overview, tree_chunk, clean_code
 
 
 def build_qa_prompts(question: str, chunks: list[RetrievedChunk]) -> tuple[str, str]:
@@ -254,13 +332,13 @@ def answer_question(
     commit_sha: str = "",
 ) -> AnswerResult:
     """Generate a grounded answer with verified commit-pinned citations or abstain cleanly."""
-    context_chunks = _combine_context_chunks(
+    clean_overview, tree_chunk, clean_code = _combine_context_chunks(
         chunks=chunks,
         overview_chunks=overview_chunks,
         file_tree=file_tree,
         commit_sha=commit_sha,
     )
-    if not context_chunks:
+    if not clean_overview and tree_chunk is None and not clean_code:
         return AnswerResult(
             answer=ABSTENTION_ANSWER,
             abstained=True,
@@ -268,7 +346,12 @@ def answer_question(
             llm_latency_ms=0,
         )
 
-    system_prompt, user_prompt = build_qa_prompts(question, context_chunks)
+    context_chunks, system_prompt, user_prompt = _fit_context_to_token_budget(
+        question=question,
+        overview_chunks=clean_overview,
+        tree_chunk=tree_chunk,
+        code_chunks=clean_code,
+    )
     start = time.monotonic()
     response = llm.generate(
         system_prompt=system_prompt,

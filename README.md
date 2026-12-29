@@ -1,6 +1,8 @@
 # RepoViva
 
-Paste a public GitHub link (`https://github.com/owner/repo`) and do three things:
+**Live demo:** https://repoviva.streamlit.app/
+
+Paste a public GitHub link (`https://github.com/owner/repo`) — or click **Try an example repo** — and do three things:
 
 1. **Ask** — Ask questions about the code and get answers with source file and line numbers. If the code does not answer the question, RepoViva says it doesn't know.
 2. **Security Scan** — Check the code with **Semgrep** (code bugs) and **Gitleaks** (leaked secrets) using RepoViva's own rules, and click **Explain** on any finding for a plain-language explanation and fix suggestion.
@@ -36,7 +38,9 @@ flowchart LR
 ```
 
 - **No code execution:** RepoViva only reads supported source, doc, and config files (never `.env` files). It never runs repo code or installs repo dependencies.
-- **Secret protection:** Likely secrets are replaced with `[REDACTED]` before storing, logging, or sending text to the LLM.
+- **Secret protection:** Likely secrets (including tokens, private keys, quoted literals, unquoted YAML/`.properties` values, Dockerfile `ENV`, XML tags, Gradle literals, and database connection URLs) are replaced with `[REDACTED]` before storing, logging, or sending text to the LLM.
+- **Session-only UI:** Each browser session shows only the repository indexed in that session — there is no shared dropdown of previously indexed repos across devices.
+- **Token budget safety:** Ask prompts trim overview docs first, then code chunks, so prompt plus reply stays under 8,000 tokens. If the free AI limit is reached, the UI shows a plain message to try again later.
 - **Repo isolation:** Scanner rules and ignore files inside the target repo are ignored. Scans run on the exact commit that was indexed.
 - **Grounded answers & quizzes:** Citations are checked against the retrieved code, overview docs, and file tree on the server. Quiz answers stay hidden until you pick an option, and questions pass both schema/quote checks and a blind second LLM check before appearing in the UI.
 - **Offline evaluation CLI:** The evaluation runner stays available via `python -m app.evaluation.cli` for measuring retrieval accuracy (there are no `/eval` or `/graph` HTTP endpoints).
@@ -94,6 +98,8 @@ Copy `.env.example` to `.env` and fill in:
 
 ## Free deployment
 
+**Hosted live:** https://repoviva.streamlit.app/
+
 Host RepoViva for free on **Streamlit Community Cloud** with a **Neon** PostgreSQL database:
 
 1. Create a free database at https://neon.com and copy the **direct** PostgreSQL connection string (`postgresql://...?sslmode=require`, without `-pooler` in the host).
@@ -110,7 +116,7 @@ Host RepoViva for free on **Streamlit Community Cloud** with a **Neon** PostgreS
 
 Each Streamlit browser session sends its own `X-Session-ID` header over loopback so users don't share one rate-limit bucket.
 
-**Why Security Scan is `unavailable` on Streamlit Community Cloud:** Streamlit Community Cloud does not build from a `Dockerfile`—it only installs `requirements.txt` (`pip`) and `packages.txt` (`apt`). **Gitleaks** is a Go binary (not on PyPI); Debian Trixie only packages `8.16.0` (which predates the `gitleaks dir` command added in `v8.19.0`), and older Debian releases omit it. **Semgrep** is on PyPI, but running it alongside `sentence-transformers` and PyTorch risks hitting Streamlit Community Cloud's memory limit (690 MB–2.7 GB). Use a container host running the included `Dockerfile` (or local Docker Compose) when you need Security Scan.
+**Why Security Scan is off on Streamlit Community Cloud:** Streamlit Community Cloud does not build from a `Dockerfile`—it only installs `requirements.txt` (`pip`) and `packages.txt` (`apt`). **Gitleaks** is a Go binary (not on PyPI); Debian Trixie only packages `8.16.0` (which predates the `gitleaks dir` command added in `v8.19.0`), and older Debian releases omit it. **Semgrep** is on PyPI, but running it alongside `sentence-transformers` and PyTorch risks hitting Streamlit Community Cloud's memory limit (690 MB–2.7 GB). When both scanners are missing, the UI disables **Run security scan** and shows Docker setup steps. Use a container host running the included `Dockerfile` (or local Docker Compose) when you need Security Scan.
 
 ---
 
