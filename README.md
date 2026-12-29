@@ -1,8 +1,8 @@
 # RepoViva
 
-**Live demo:** https://repoviva.streamlit.app/
+**Live demo:** [https://repoviva.streamlit.app/](https://repoviva.streamlit.app/)
 
-Paste a public GitHub link (`https://github.com/owner/repo`) — or click **Try an example repo** — and do three things:
+Paste a public GitHub link (`https://github.com/owner/repo`) and do three things:
 
 1. **Ask** — Ask questions about the code and get answers with source file and line numbers. If the code does not answer the question, RepoViva says it doesn't know.
 2. **Security Scan** — Check the code with **Semgrep** (code bugs) and **Gitleaks** (leaked secrets) using RepoViva's own rules, and click **Explain** on any finding for a plain-language explanation and fix suggestion.

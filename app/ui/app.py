@@ -27,7 +27,6 @@ else:
     )
 
 API_BASE_URL = os.getenv("API_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
-EXAMPLE_REPO_URL = "https://github.com/GitTarun1/RepoViva"
 FREE_LIMIT_MESSAGE = "Free limit reached. Please try again later."
 
 
@@ -179,15 +178,12 @@ with st.sidebar:
         "Indexing can take a few minutes, especially the first time. "
         "Please don't refresh the page. Public Python and Java repos only."
     )
-    example_clicked = st.button("Try an example repo")
 
     if index_clicked:
         if not repo_url.strip():
             st.warning("Enter a public https://github.com/owner/repo URL.")
         else:
             _run_index(repo_url.strip(), session_id)
-    elif example_clicked:
-        _run_index(EXAMPLE_REPO_URL, session_id)
 
 selected_repo = st.session_state.get("active_repo")
 if selected_repo is None:

@@ -205,13 +205,12 @@ def test_security_scan_notice_when_both_scanners_missing_vs_one_missing(monkeypa
     assert any("Semgrep is not installed" in w.value for w in one_missing.warning)
 
 
-def test_user_notes_example_repo_button_and_429_message(monkeypatch):
+def test_user_notes_and_429_message(monkeypatch):
     from pathlib import Path
     from streamlit.testing.v1 import AppTest
     import httpx
 
     ui_path = Path(__file__).resolve().parent.parent.parent / "app" / "ui" / "app.py"
-    posted: list[tuple[str, dict]] = []
 
     def _fake_get(url, **_kwargs):
         if url.endswith("/scans"):
@@ -221,12 +220,6 @@ def test_user_notes_example_repo_button_and_429_message(monkeypatch):
         return httpx.Response(404)
 
     def _fake_post(url, json=None, **_kwargs):
-        posted.append((url, json or {}))
-        if url.endswith("/repos"):
-            return httpx.Response(
-                200,
-                json={"id": "44444444-4444-4444-4444-444444444444", "owner": "GitTarun1", "name": "RepoViva"},
-            )
         if url.endswith("/ask"):
             return httpx.Response(429, json={"detail": "raw groq quota json"})
         return httpx.Response(404)
@@ -237,16 +230,17 @@ def test_user_notes_example_repo_button_and_429_message(monkeypatch):
     import streamlit as st
     st.cache_data.clear()
 
-    at = AppTest.from_file(ui_path).run()
+    at = AppTest.from_file(ui_path)
+    at.session_state["active_repo"] = {
+        "id": "44444444-4444-4444-4444-444444444444",
+        "owner": "GitTarun1",
+        "name": "RepoViva",
+    }
+    at.run()
     assert not at.exception
     assert any("Please don't refresh the page. Public Python and Java repos only." in c.value for c in at.sidebar.caption)
     assert any("AI answers can be wrong. Check the source lines." in c.value for c in at.caption)
-
-    # Clicking "Try an example repo" indexes https://github.com/GitTarun1/RepoViva.
-    next(b for b in at.sidebar.button if b.label == "Try an example repo").click().run()
-    assert not at.exception
-    assert any(p[1].get("url") == "https://github.com/GitTarun1/RepoViva" for p in posted)
-    assert any("GitTarun1/RepoViva" in c.value for c in at.caption)
+    assert not any(b.label == "Try an example repo" for b in at.sidebar.button)
 
     # Hitting HTTP 429 shows friendly free-limit message instead of raw error.
     at.text_area[0].set_value("What does this do?")
