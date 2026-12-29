@@ -101,11 +101,6 @@ def _api_post(
 
 
 @st.cache_data(ttl=60, show_spinner=False)
-def _fetch_repos(_session_id: str = "") -> list[dict]:
-    return _api_get("/repos", session_id=_session_id or None)
-
-
-@st.cache_data(ttl=60, show_spinner=False)
 def _fetch_scans(repo_id: str, _session_id: str = "") -> dict:
     return _api_get(f"/repos/{repo_id}/scans", session_id=_session_id or None)
 
@@ -163,8 +158,12 @@ with st.sidebar:
                         {"url": repo_url.strip()},
                         session_id=session_id,
                     )
+                    st.session_state["active_repo"] = {
+                        "id": result["id"],
+                        "owner": result["owner"],
+                        "name": result["name"],
+                    }
                     msg = f"Indexed {result['owner']}/{result['name']}."
-                    _fetch_repos.clear()
                     _fetch_scans.clear()
                     _fetch_quizzes.clear()
                     record_index_message(st.session_state, msg)
@@ -172,33 +171,18 @@ with st.sidebar:
                 except Exception as exc:  # noqa: BLE001
                     st.error(str(exc))
 
-repos: list[dict] = []
-repos_error: str | None = None
-try:
-    repos = _fetch_repos(_session_id=session_id)
-except Exception as exc:  # noqa: BLE001
-    repos_error = str(exc)
-
-if repos_error:
-    st.error(f"Could not connect to RepoViva backend: {repos_error}")
-    st.info("Start the backend with: `uvicorn app.api.main:app --reload`")
-    selected_repo = None
+selected_repo = st.session_state.get("active_repo")
+if selected_repo is None:
+    st.info("Paste a public GitHub URL in the sidebar and click **Index repo** to begin.")
 else:
-    ready_repos = [r for r in repos if r["status"] == "ready"]
-    if not ready_repos:
-        st.info("Paste a public GitHub URL in the sidebar and click **Index repo** to begin.")
-        selected_repo = None
-    else:
-        repo_labels = {f"{r['owner']}/{r['name']}": r for r in ready_repos}
-        selected_label = st.selectbox("Choose a repository", list(repo_labels.keys()))
-        selected_repo = repo_labels[selected_label]
+    st.caption(f"Current repository: **{selected_repo['owner']}/{selected_repo['name']}**")
 
 tab_ask, tab_scan, tab_quiz = st.tabs(["Ask", "Security Scan", "Quiz"])
 
 with tab_ask:
     st.subheader("Ask a question")
     if selected_repo is None:
-        st.info("Index and select a repository first.")
+        st.info("Index a repository in the sidebar first.")
     else:
         question = st.text_area(
             "Question",
@@ -252,7 +236,7 @@ with tab_scan:
             "```"
         )
     if selected_repo is None:
-        st.info("Index and select a repository first.")
+        st.info("Index a repository in the sidebar first.")
     else:
         repo_id = selected_repo["id"]
         if st.button("Run security scan", disabled=both_scanners_missing):
@@ -330,7 +314,7 @@ with tab_scan:
 with tab_quiz:
     st.subheader("Quiz")
     if selected_repo is None:
-        st.info("Index and select a repository first.")
+        st.info("Index a repository in the sidebar first.")
     else:
         repo_id = selected_repo["id"]
         quiz_topic = st.text_input("Topic", placeholder="authentication, billing, orders...")
